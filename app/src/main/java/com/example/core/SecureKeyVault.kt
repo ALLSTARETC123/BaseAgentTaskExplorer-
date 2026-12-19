@@ -21,7 +21,8 @@ enum class VaultSecret(val envName: String, val label: String, val requiredForOn
     CDP_CLIENT_API_KEY("CDP_CLIENT_API_KEY", "CDP Client API Key (Optional)", false, false),
     BOUNTYBOOK_API_KEY("BOUNTYBOOK_API_KEY", "BountyBook API Token (Optional)", false, false),
     CLAWLANCER_API_KEY("CLAWLANCER_API_KEY", "Clawlancer API Token (Optional)", false, false),
-    BASE_RPC_URL("BASE_RPC_URL", "Custom Base Mainnet RPC (Optional)", false, false)
+    BASE_RPC_URL("BASE_RPC_URL", "Custom Base Mainnet RPC (Optional)", false, false),
+    SYSTEM_WALLET_PRIVATE_KEY("SYSTEM_WALLET_PRIVATE_KEY", "System Gas Wallet Key (Generated / Optional)", false, false)
 }
 
 /**
@@ -108,9 +109,14 @@ class SecureKeyVault(context: Context) {
         return VaultSecret.entries.associateWith { isSet(it) }
     }
 
+    internal fun allSetSecrets(): Map<VaultSecret, String> {
+        return VaultSecret.entries.mapNotNull { secret ->
+            getSecret(secret)?.takeIf { it.isNotBlank() }?.let { secret to it }
+        }.toMap()
+    }
+
     fun getSmartAccountAddress(): String {
-        return getSecret(VaultSecret.SMART_ACCOUNT_ADDRESS)?.takeIf { ChainConstants.isValidEthAddress(it) }
-            ?: ChainConstants.DEFAULT_SMART_ACCOUNT
+        return getSecret(VaultSecret.SMART_ACCOUNT_ADDRESS)?.takeIf { ChainConstants.isValidEthAddress(it) }.orEmpty()
     }
 
     fun getBaseRpcUrl(): String {

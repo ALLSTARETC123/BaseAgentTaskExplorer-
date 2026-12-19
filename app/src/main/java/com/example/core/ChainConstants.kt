@@ -18,17 +18,11 @@ object ChainConstants {
     const val ENTRYPOINT_V06_ADDRESS = "0x5FF137D4b0FDCD49DcA30c7CF57E578a026d2789"
     const val EXPECTED_PAYMASTER_ADDRESS = "0x2FAEB0760D4230Ef2aC21496Bb4F0b47D634FD4c"
 
-    // Owner's existing deployed SimpleAccount default sender (overridable in settings)
-    const val DEFAULT_SMART_ACCOUNT = "0xce1e6dea28e99ce6b3a23b7206e25105411e806a"
+    // Optional default Smart Account sender — intentionally blank so the operator sets their own wallet
+    const val DEFAULT_SMART_ACCOUNT = ""
 
-    // Read-only protected contracts — agent NEVER calls, deploys, or modifies them
-    const val ARB_EXECUTOR_ADDRESS = "0x59b4663754b90b1019e7a00fd8ad784185b313d6"
-    const val DEPLOYMENT_PROXY_ADDRESS = "0x4e59b44847b379578588920ca78fbf26c0b4956c"
-
-    val BLOCKED_INNER_TARGETS = setOf(
-        ARB_EXECUTOR_ADDRESS.lowercase(),
-        DEPLOYMENT_PROXY_ADDRESS.lowercase()
-    )
+    // No hardcoded inner-target blocklist (operator controls all destinations explicitly)
+    val BLOCKED_INNER_TARGETS: Set<String> = emptySet()
 
     // ERC-8004 Base mainnet registries (optional, off by default)
     const val ERC8004_IDENTITY_REGISTRY = "0x8004A169FB4a3325136EB29fA0ceB6D2e539a432"
@@ -63,7 +57,7 @@ object ChainConstants {
     // Gate 1 e-flexbot DEFAULT_CONFIG (zero-capital & quota bounds)
     const val DEFAULT_BOOTSTRAP_TARGET_USD = 2.00 // Unlocks first 1.00 USDC bond at 50% cap
     const val DEFAULT_MAX_OPEN_BOND_RATIO = 0.50
-    const val DEFAULT_MIN_MARGIN_PCT = 15.0
+    const val DEFAULT_MIN_MARGIN_PCT = 10.0
     const val DEFAULT_SWEEP_THRESHOLD_USD = 15.00
     const val DEFAULT_BASE_POLL_INTERVAL_SEC = 120
     const val DEFAULT_IDLE_POLL_INTERVAL_SEC = 900

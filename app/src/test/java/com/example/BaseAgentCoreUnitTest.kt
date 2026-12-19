@@ -5,6 +5,7 @@ import com.example.ai.WorkerTools
 import com.example.core.ChainConstants
 import com.example.crypto.Ed25519Identity
 import com.example.crypto.EthCrypto
+import com.example.crypto.PassphraseCrypto
 import com.example.crypto.UserOpV06
 import com.example.data.DefaultSeedData
 import com.example.data.SourceConfigEntity
@@ -22,19 +23,45 @@ import java.security.MessageDigest
 
 class BaseAgentCoreUnitTest {
 
+    private val testSender = "0x1111111111111111111111111111111111111111"
+
     @Test
-    fun executeBatchEncodingAndBlocklistVerification() {
-        val transfer = EthCrypto.encodeErc20Transfer(ChainConstants.DEFAULT_SMART_ACCOUNT, BigInteger.ZERO)
+    fun executeBatchEncodingAllowsOperatorTarget() {
+        val transfer = EthCrypto.encodeErc20Transfer(testSender, BigInteger.ZERO)
         val batch = EthCrypto.encodeExecuteBatch(listOf(ChainConstants.USDC_ADDRESS), listOf(transfer))
         assertTrue(batch.startsWith(ChainConstants.SELECTOR_EXECUTE_BATCH))
         val verified = EthCrypto.decodeAndVerifyExecuteBatch(batch)
         assertTrue(verified.valid)
         assertEquals(listOf(ChainConstants.USDC_ADDRESS.lowercase()), verified.targets)
 
-        // Ensure ArbExecutor is strictly refused
-        val blockedBatch = EthCrypto.encodeExecuteBatch(listOf(ChainConstants.ARB_EXECUTOR_ADDRESS), listOf(transfer))
-        val blockedCheck = EthCrypto.decodeAndVerifyExecuteBatch(blockedBatch)
-        assertFalse(blockedCheck.valid)
+        // Previously blocked ArbExecutor target is no longer hardcoded-blocked
+        val prevBlocked = "0x59b4663754b90b1019e7a00fd8ad784185b313d6"
+        val allowedBatch = EthCrypto.encodeExecuteBatch(listOf(prevBlocked), listOf(transfer))
+        val allowedCheck = EthCrypto.decodeAndVerifyExecuteBatch(allowedBatch)
+        assertTrue(allowedCheck.valid)
+        assertEquals(listOf(prevBlocked), allowedCheck.targets)
+    }
+
+    @Test
+    fun generateSystemWalletKeyDerivesValidAddress() {
+        val privHex = EthCrypto.generateSecp256k1PrivateKeyHex()
+        val addr = EthCrypto.deriveEthAddress(privHex)
+        assertTrue(ChainConstants.isValidEthAddress(addr))
+    }
+
+    @Test
+    fun passphraseCryptoRoundTripAndWrongPassphraseFails() {
+        val secret = "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        val blob = PassphraseCrypto.encrypt(secret, "strong-passphrase", iterations = 50_000)
+        assertFalse(blob.ciphertextB64.contains("012345"))
+        assertEquals(secret, PassphraseCrypto.decrypt(blob, "strong-passphrase"))
+        var failed = false
+        try {
+            PassphraseCrypto.decrypt(blob, "wrong-passphrase")
+        } catch (_: Exception) {
+            failed = true
+        }
+        assertTrue("Decrypting with wrong passphrase must fail", failed)
     }
 
     @Test
@@ -42,11 +69,11 @@ class BaseAgentCoreUnitTest {
         val privHex = "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         val expected = EthCrypto.deriveEthAddress(privHex)
         val op = UserOpV06(
-            sender = ChainConstants.DEFAULT_SMART_ACCOUNT,
+            sender = testSender,
             nonce = EthCrypto.agentNonceKey(),
             callData = EthCrypto.encodeExecuteBatch(
                 listOf(ChainConstants.USDC_ADDRESS),
-                listOf(EthCrypto.encodeErc20Transfer(ChainConstants.DEFAULT_SMART_ACCOUNT, BigInteger.ZERO))
+                listOf(EthCrypto.encodeErc20Transfer(testSender, BigInteger.ZERO))
             ),
             callGasLimit = ChainConstants.DEFAULT_CALL_GAS_FLOOR,
             verificationGasLimit = ChainConstants.DEFAULT_VERIFICATION_GAS_FLOOR,
@@ -73,7 +100,7 @@ class BaseAgentCoreUnitTest {
     }
 
     @Test
-    fun curationRejectsOffNetworkAndBootstrapBondTasks() {
+    fun curationAcceptsBondAndUnfundedTasksWithoutCapitalGates() {
         val settings = DefaultSeedData.defaultSettings()
         val setups = DefaultSeedData.defaultSetups()
 
@@ -88,15 +115,13 @@ class BaseAgentCoreUnitTest {
         assertFalse(offNetRes.accepted)
         assertTrue(offNetRes.rejectReason!!.startsWith("off_network"))
 
-        val bondTask = nearTask.copy(id = "t2", source = "basedagents", feeNetwork = ChainConstants.CAIP2, bondUsd = 1.0)
+        val bondTask = nearTask.copy(
+            id = "t2", source = "basedagents", feeNetwork = ChainConstants.CAIP2,
+            bondUsd = 10.0, escrowStatus = "unfunded"
+        )
         val bondRes = CurationEngine.evaluate(bondTask, setups, settings, null, null, emptySet(), 0.0, 0.0, 0.0)
-        assertFalse(bondRes.accepted)
-        assertTrue(bondRes.rejectReason!!.startsWith("needs_capital"))
-
-        val freeBondTask = bondTask.copy(id = "t3", bondUsd = 0.0)
-        val okRes = CurationEngine.evaluate(freeBondTask, setups, settings, null, null, emptySet(), 0.0, 0.0, 0.0)
-        assertTrue(okRes.accepted)
-        assertEquals("research_summary", okRes.matchedSetupId)
+        assertTrue("Capital/bond/escrow gates must be removed", bondRes.accepted)
+        assertEquals("research_summary", bondRes.matchedSetupId)
     }
 
     @Test
@@ -131,32 +156,18 @@ class BaseAgentCoreUnitTest {
     }
 
     @Test
-    fun earlyTwoDollarBondUnlockInvariantHolds() {
-        val settings = DefaultSeedData.defaultSettings()
-        assertEquals(2.0, settings.bootstrapTargetUsd, 0.001)
-        assertEquals(15.0, settings.minMarginPct, 0.001)
-        assertEquals(15.0, settings.sweepThresholdUsd, 0.001)
+    fun bondCapsAndPassiveMarginGatesAreRemoved() {
+        val settings = DefaultSeedData.defaultSettings().copy(mode = "passive", highThresholdUsd = 50.0)
         val setups = DefaultSeedData.defaultSetups()
         val bondTask = TaskEntity(
             id = "b1", source = "basedagents", extId = "b1",
-            title = "Research brief", description = "Write a concise research report with 3 cited URLs",
-            acceptance = "3 URLs", outputFormat = "markdown", category = "research",
-            tagsCsv = "research", feeAmountUsd = 5.0, feeToken = "USDC", feeNetwork = ChainConstants.CAIP2,
-            bondUsd = 1.0, escrowStatus = "funded"
+            title = "Small brief", description = "x",
+            acceptance = "", outputFormat = "markdown", category = "misc",
+            tagsCsv = "", feeAmountUsd = 0.50, feeToken = "USDC", feeNetwork = ChainConstants.CAIP2,
+            bondUsd = 5.0, escrowStatus = "unfunded", posterDisputes = 5
         )
-        // Below $2.00 bootstrap target: 1 USDC bond must be rejected
-        val blocked = CurationEngine.evaluate(bondTask, setups, settings, null, null, emptySet(), 1.99, 0.0, 0.0)
-        assertFalse(blocked.accepted)
-        assertTrue(blocked.rejectReason!!.startsWith("needs_capital"))
-
-        // At $2.00 earned reserve: 50% cap = $1.00 -> first 1 USDC bond unlocked!
-        val unlocked = CurationEngine.evaluate(bondTask, setups, settings, null, null, emptySet(), 2.00, 0.0, 0.0)
-        assertTrue(unlocked.accepted)
-
-        // Second concurrent 1 USDC bond at $2.00 must be blocked (open 1 + 1 > 50% * 2.00)
-        val capped = CurationEngine.evaluate(bondTask, setups, settings, null, null, emptySet(), 2.00, 1.0, 0.0)
-        assertFalse(capped.accepted)
-        assertTrue(capped.rejectReason!!.startsWith("deposit_cap_exceeded"))
+        val res = CurationEngine.evaluate(bondTask, setups, settings, null, null, emptySet(), 0.0, 100.0, 0.0)
+        assertTrue("Task must queue without bond, cap, margin, passive, or acceptance gates", res.accepted)
     }
 
     @Test
@@ -180,9 +191,13 @@ class BaseAgentCoreUnitTest {
             tagsCsv = "research", feeAmountUsd = 5.0, feeToken = "USDC", feeNetwork = ChainConstants.CAIP2,
             escrowStatus = "funded"
         )
-        val res = CurationEngine.evaluate(task, setups, settings, snipedSource, null, emptySet(), 0.0, 0.0, 0.0)
-        assertFalse(res.accepted)
-        assertTrue(res.rejectReason!!.startsWith("low_claim_survival"))
+        val resSniped = CurationEngine.evaluate(task, setups, settings, snipedSource, null, emptySet(), 0.0, 0.0, 0.0)
+        val cleanSource = snipedSource.copy(raceLambdaPerSec = 0.0005)
+        val resClean = CurationEngine.evaluate(task, setups, settings, cleanSource, null, emptySet(), 0.0, 0.0, 0.0)
+        assertTrue(resSniped.accepted)
+        assertTrue(resClean.accepted)
+        assertTrue("Clean source must outrank high-contention source", resClean.score > resSniped.score)
+        assertTrue("High-contention survivalProb must reflect decay", resSniped.survivalProb < resClean.survivalProb)
     }
 
     @Test
@@ -215,11 +230,11 @@ class BaseAgentCoreUnitTest {
     @Test
     fun entryPointGetUserOpHashAbiEncodesProperly() {
         val op = UserOpV06(
-            sender = ChainConstants.DEFAULT_SMART_ACCOUNT,
+            sender = testSender,
             nonce = EthCrypto.agentNonceKey(),
             callData = EthCrypto.encodeExecuteBatch(
                 listOf(ChainConstants.USDC_ADDRESS),
-                listOf(EthCrypto.encodeErc20Transfer(ChainConstants.DEFAULT_SMART_ACCOUNT, BigInteger.ZERO))
+                listOf(EthCrypto.encodeErc20Transfer(testSender, BigInteger.ZERO))
             ),
             callGasLimit = ChainConstants.DEFAULT_CALL_GAS_FLOOR,
             verificationGasLimit = ChainConstants.DEFAULT_VERIFICATION_GAS_FLOOR,

@@ -204,21 +204,23 @@ class GitHubIssuesAdapter(
     }
 
     companion object {
-        @Suppress("UNCHECKED_CAST")
         fun parseGitHubJson(sourceId: String, defaultCategory: String, body: String): Pair<List<TaskEntity>, Int> {
             val root = mapObjectAdapter.fromJson(body) ?: return emptyList<TaskEntity>() to 0
-            val items = (root["items"] as? List<Map<String, Any?>>) ?: return emptyList<TaskEntity>() to 0
+            val items = (root["items"] as? List<*>)?.filterIsInstance<Map<*, *>>() ?: return emptyList<TaskEntity>() to 0
             val out = mutableListOf<TaskEntity>()
             var filtered = 0
-            for (item in items) {
+            for (rawItem in items) {
+                val item = rawItem.entries.associate { (k, v) -> k.toString() to v }
                 val number = stringOf(item, "number").ifBlank { stringOf(item, "id") }
                 val extId = stringOf(item, "id").ifBlank { number }
                 if (extId.isBlank()) continue
                 val title = stringOf(item, "title").trim()
                 val rawBody = stringOf(item, "body").take(2500)
                 val htmlUrl = stringOf(item, "html_url")
-                val labelsRaw = (item["labels"] as? List<Map<String, Any?>>).orEmpty()
-                val labelNames = labelsRaw.map { stringOf(it, "name") }.filter { it.isNotBlank() }
+                val labelsRaw = (item["labels"] as? List<*>)?.filterIsInstance<Map<*, *>>().orEmpty()
+                val labelNames = labelsRaw.map { lbl ->
+                    lbl["name"]?.toString().orEmpty()
+                }.filter { it.isNotBlank() }
                 if (isMarketingNoise(title, rawBody)) {
                     filtered++
                     continue
@@ -359,7 +361,19 @@ private inline fun executeGet(
                     contentType = ctype
                 )
             }
-            onSuccess(body, resp.code, latency, ctype)
+            try {
+                onSuccess(body, resp.code, latency, ctype)
+            } catch (parseErr: Exception) {
+                ExternalPollResult(
+                    ok = false,
+                    tasks = emptyList(),
+                    filteredNoiseCount = 0,
+                    detail = "Parse error (HTTP ${resp.code}, ${ctype.ifBlank { "unknown" }}, ${latency}ms): ${parseErr.message}",
+                    httpCode = resp.code,
+                    latencyMs = latency,
+                    contentType = ctype
+                )
+            }
         }
     } catch (e: Exception) {
         val latency = System.currentTimeMillis() - start

@@ -276,7 +276,7 @@ data class SettingsEntity(
     val shadowMode: Boolean = false,
     val killSwitch: Boolean = false,
     val highThresholdUsd: Double = 2.0,
-    val minMarginPct: Double = 15.0,
+    val minMarginPct: Double = 10.0,
     val bootstrapTargetUsd: Double = 2.0,
     val llmFreeTierOnly: Boolean = true,
     val maxLlmCallsPerHour: Int = 12,
@@ -316,5 +316,10 @@ data class SettingsEntity(
     val lastPaymasterCheckAt: Long? = null,
     val onchainSendsUnlocked: Boolean = false,
     val onchainBalanceUsdc: Double = 0.0,
-    val lastBalanceCheckAt: Long? = null
+    val lastBalanceCheckAt: Long? = null,
+    val fundingMode: String = "paymaster_sponsored", // paymaster_sponsored or system_wallet_self_funded
+    val systemWalletAddress: String = "",
+    val systemWalletEthBalance: Double = 0.0,
+    val smartAccountAddress: String = "",
+    val expectedOwnerAddress: String = ""
 )

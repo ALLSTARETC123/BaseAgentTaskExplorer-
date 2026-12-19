@@ -81,24 +81,42 @@ class AgentScannerService : Service() {
         if (loopJob?.isActive != true) {
             _isRunning.value = true
             loopJob = serviceScope.launch {
-                repository.ensureSeeded()
-                repository.log("scanner", "service_start", "foreground scanner started")
+                try {
+                    repository.ensureSeeded()
+                    repository.log("scanner", "service_start", "foreground scanner started")
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val msg = "Scanner init error: ${e.message ?: e::class.java.simpleName}"
+                    _lastTickSummary.value = msg
+                    updateNotification(msg)
+                }
                 while (isActive) {
-                    val settings = repository.settingsFlow.firstOrNull()
-                    if (settings?.killSwitch == true) {
-                        _lastTickSummary.value = "Paused — kill switch active"
-                        updateNotification(_lastTickSummary.value)
-                        delay(30_000L)
-                        continue
+                    try {
+                        val settings = repository.settingsFlow.firstOrNull()
+                        if (settings?.killSwitch == true) {
+                            _lastTickSummary.value = "Paused — kill switch active"
+                            updateNotification(_lastTickSummary.value)
+                            delay(30_000L)
+                            continue
+                        }
+                        val summary = repository.runAutonomousCycle()
+                        _lastTickSummary.value = summary
+                        updateNotification(summary)
+                        val refreshed = repository.settingsFlow.firstOrNull()
+                        val baseSec = (refreshed?.scannerIntervalSec ?: 120).coerceIn(60, 900)
+                        val idleSec = (refreshed?.idlePollIntervalSec ?: 900).coerceIn(baseSec, 1800)
+                        val intervalSec = if ((refreshed?.consecutiveEmptyPolls ?: 0) >= 3) idleSec else baseSec
+                        delay(intervalSec * 1000L)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val errMsg = "Cycle error (retrying in 60s): ${e.message ?: e::class.java.simpleName}"
+                        _lastTickSummary.value = errMsg
+                        updateNotification(errMsg)
+                        runCatching { repository.log("scanner", "cycle_error", "error", e.message ?: e::class.java.simpleName) }
+                        delay(60_000L)
                     }
-                    val summary = repository.runAutonomousCycle()
-                    _lastTickSummary.value = summary
-                    updateNotification(summary)
-                    val refreshed = repository.settingsFlow.firstOrNull()
-                    val baseSec = (refreshed?.scannerIntervalSec ?: 120).coerceIn(60, 900)
-                    val idleSec = (refreshed?.idlePollIntervalSec ?: 900).coerceIn(baseSec, 1800)
-                    val intervalSec = if ((refreshed?.consecutiveEmptyPolls ?: 0) >= 3) idleSec else baseSec
-                    delay(intervalSec * 1000L)
                 }
             }
         }

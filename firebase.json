@@ -1,0 +1,15 @@
+{
+  "firestore": {
+    "database": "ai-studio-android-baseagen-3ed7640d-5d8f-4f19-b4a1-d94c2e0c4992",
+    "rules": "firestore.rules"
+  },
+  "emulators": {
+    "firestore": {
+      "port": 8085
+    },
+    "ui": {
+      "enabled": false
+    },
+    "singleProjectMode": true
+  }
+}

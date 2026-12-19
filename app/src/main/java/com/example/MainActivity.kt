@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.app.Application
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -11,12 +12,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Dashboard
@@ -38,10 +36,14 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -54,12 +56,19 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ai.configureAppCheck
 import com.example.service.AgentScannerService
 import com.example.ui.AgentViewModel
+import com.example.ui.AuthScreen
 import com.example.ui.screens.ConfigScreen
 import com.example.ui.screens.LedgerScreen
 import com.example.ui.screens.LiveWorkScreen
 import com.example.ui.screens.OverviewScreen
 import com.example.ui.screens.QueueScreen
+import com.example.ui.signOutGoogle
 import com.example.ui.theme.BaseAgentTheme
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.launch
 
 private data class NavDestination(
     val label: String,
@@ -86,23 +95,49 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             BaseAgentTheme {
-                BaseAgentApp()
+                var currentUser by remember { mutableStateOf<FirebaseUser?>(Firebase.auth.currentUser) }
+
+                DisposableEffect(Unit) {
+                    val listener = FirebaseAuth.AuthStateListener { auth ->
+                        currentUser = auth.currentUser
+                    }
+                    Firebase.auth.addAuthStateListener(listener)
+                    onDispose { Firebase.auth.removeAuthStateListener(listener) }
+                }
+
+                val user = currentUser
+                if (user == null) {
+                    AuthScreen(onSignedIn = { signedInUser -> currentUser = signedInUser })
+                } else {
+                    val app = LocalContext.current.applicationContext as Application
+                    key(user.uid) {
+                        val vm: AgentViewModel = viewModel(
+                            key = user.uid,
+                            factory = AgentViewModel.Factory(
+                                app = app,
+                                userId = user.uid,
+                                userEmail = user.email.orEmpty().ifBlank { user.displayName.orEmpty().ifBlank { "Google account" } }
+                            )
+                        )
+                        BaseAgentApp(vm = vm)
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-fun BaseAgentApp(vm: AgentViewModel = viewModel()) {
+fun BaseAgentApp(vm: AgentViewModel) {
     val state by vm.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var selectedIndex by rememberSaveable { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     val notificationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ ->
-        // Start foreground scanner regardless (notification permission governs visibility on Android 13+)
         AgentScannerService.start(context)
     }
 
@@ -195,6 +230,15 @@ fun BaseAgentApp(vm: AgentViewModel = viewModel()) {
                         state = state,
                         onSaveSecret = vm::saveSecret,
                         onGenerateEd25519 = vm::generateEd25519Key,
+                        onGenerateSystemWallet = vm::generateSystemGasWallet,
+                        onRefreshSystemWalletBalance = vm::refreshSystemWalletBalance,
+                        onSetFundingMode = vm::setFundingMode,
+                        onBackupVault = vm::backupVaultWithPassphrase,
+                        onRestoreVault = vm::restoreVaultWithPassphrase,
+                        onSyncConfigNow = vm::syncConfigNow,
+                        onSignOut = {
+                            scope.launch { signOutGoogle(context) }
+                        },
                         onRegisterBasedAgents = vm::registerBasedAgents,
                         onBindBasedAgentsWallet = vm::bindBasedAgentsWallet,
                         onRegisterClawlancer = vm::registerClawlancer,
@@ -203,8 +247,7 @@ fun BaseAgentApp(vm: AgentViewModel = viewModel()) {
                         onToggleSource = vm::toggleSource,
                         onToggleSetup = vm::toggleSetup,
                         onSaveSetup = vm::saveSetup,
-                        onUpdateSweepDest = { dest -> vm.updateSettings { it.copy(sweepDestination = dest) } },
-                        onUpdateGasCredits = { credits -> vm.updateSettings { it.copy(gasCreditUsd = credits) } },
+                        onSaveWalletAddresses = vm::saveWalletAddresses,
                         onUpdateAgentCard = { name, desc, prov, url, agentId ->
                             vm.updateSettings {
                                 it.copy(

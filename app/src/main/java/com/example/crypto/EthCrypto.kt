@@ -22,7 +22,14 @@ data class DecodedPaymasterData(
     val sponsorUuidHex: String,
     val byteLength: Int,
     val isExpectedAddress: Boolean,
-    val isWindowValid: Boolean
+    val isWindowValid: Boolean,
+    val allowAnyBundler: Boolean = false,
+    val precheckBalance: Boolean = false,
+    val prepaymentRequired: Boolean = false,
+    val tokenAddress: String = "",
+    val receiverAddress: String = "",
+    val postOpGas: Long = 0L,
+    val paymasterSigBytes: Int = 0
 )
 
 data class VerifiedBatchCall(
@@ -173,8 +180,7 @@ object EthCrypto {
     }
 
     /**
-     * Decodes executeBatch(address[],bytes[]) back and enforces selector 0x18dfb3c7
-     * and target blocklist (ArbExecutor + deployment proxy).
+     * Decodes executeBatch(address[],bytes[]) back and verifies selector 0x18dfb3c7.
      */
     fun decodeAndVerifyExecuteBatch(callDataHex: String): VerifiedBatchCall {
         val bytes = hexToBytes(callDataHex)
@@ -199,9 +205,6 @@ object EthCrypto {
             for (i in 0 until destCount) {
                 val start = destOffset + 32 + i * 32
                 val addr = toHex(body.copyOfRange(start + 12, start + 32)).lowercase()
-                if (addr in ChainConstants.BLOCKED_INNER_TARGETS) {
-                    return VerifiedBatchCall(false, targets, "Blocked protected target: $addr")
-                }
                 targets += addr
             }
             VerifiedBatchCall(true, targets)
@@ -288,6 +291,18 @@ object EthCrypto {
             write(tupleBody)
         }
         return toHex(out.toByteArray())
+    }
+
+    fun generateSecp256k1PrivateKeyHex(): String {
+        val rng = java.security.SecureRandom()
+        val buf = ByteArray(32)
+        while (true) {
+            rng.nextBytes(buf)
+            val candidate = BigInteger(1, buf)
+            if (candidate > BigInteger.ZERO && candidate < domainParams.n) {
+                return toHex(buf, prefix = true)
+            }
+        }
     }
 
     fun deriveEthAddress(privateKeyHex: String): String {
@@ -381,7 +396,14 @@ object EthCrypto {
         val validAfter = readUint48(bytes, 26)
         val sponsorUuid = if (bytes.size >= 48) toHex(bytes.copyOfRange(32, 48)) else "0x"
         val isExpected = pmAddr.equals(ChainConstants.EXPECTED_PAYMASTER_ADDRESS, ignoreCase = true)
-        val windowOk = bytes.size == 194 && validUntil >= nowSec + 15L && validAfter <= nowSec + 5L
+        val windowOk = bytes.size == 194 && validUntil >= nowSec + 15L && validAfter <= nowSec
+        val allowAnyBundler = bytes.size >= 49 && (bytes[48].toInt() and 0xFF) != 0
+        val precheckBalance = bytes.size >= 50 && (bytes[49].toInt() and 0xFF) != 0
+        val prepaymentRequired = bytes.size >= 51 && (bytes[50].toInt() and 0xFF) != 0
+        val tokenAddr = if (bytes.size >= 71) toHex(bytes.copyOfRange(51, 71)) else ""
+        val receiverAddr = if (bytes.size >= 91) toHex(bytes.copyOfRange(71, 91)) else ""
+        val postOpGas = if (bytes.size >= 129) readUint48(bytes, 123) else 0L
+        val sigBytes = if (bytes.size > 129) bytes.size - 129 else 0
         return DecodedPaymasterData(
             paymasterAddress = pmAddr,
             validUntilSec = validUntil,
@@ -389,7 +411,14 @@ object EthCrypto {
             sponsorUuidHex = sponsorUuid,
             byteLength = bytes.size,
             isExpectedAddress = isExpected,
-            isWindowValid = windowOk
+            isWindowValid = windowOk,
+            allowAnyBundler = allowAnyBundler,
+            precheckBalance = precheckBalance,
+            prepaymentRequired = prepaymentRequired,
+            tokenAddress = tokenAddr,
+            receiverAddress = receiverAddr,
+            postOpGas = postOpGas,
+            paymasterSigBytes = sigBytes
         )
     }
 

@@ -1,0 +1,139 @@
+{
+  "entities": {
+    "UserConfig": {
+      "title": "UserConfig",
+      "description": "Per-user agent configuration, contract addresses, gas funding preferences, and Agent Card metadata stored under Google Sign-In.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "smartAccountAddress": {
+          "type": "string",
+          "description": "User-configured ERC-4337 Smart Account sender address."
+        },
+        "sweepDestination": {
+          "type": "string",
+          "description": "User-configured USDC sweep destination wallet address."
+        },
+        "expectedOwnerAddress": {
+          "type": "string",
+          "description": "Optional expected owner signer address."
+        },
+        "systemWalletAddress": {
+          "type": "string",
+          "description": "Optional generated system gas wallet public address."
+        },
+        "fundingMode": {
+          "type": "string",
+          "enum": ["paymaster_sponsored", "system_wallet_self_funded"],
+          "description": "Gas funding mode selected by the user."
+        },
+        "baseRpcUrl": {
+          "type": "string",
+          "description": "Public Base Mainnet RPC URL (non-secret metadata)."
+        },
+        "agentName": {
+          "type": "string"
+        },
+        "agentDescription": {
+          "type": "string"
+        },
+        "agentProvider": {
+          "type": "string"
+        },
+        "agentCardUrl": {
+          "type": "string"
+        },
+        "erc8004AgentId": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["idle", "passive", "active_scan", "working"]
+        },
+        "shadowMode": {
+          "type": "boolean"
+        },
+        "killSwitch": {
+          "type": "boolean"
+        },
+        "sweepThresholdUsd": {
+          "type": "number"
+        },
+        "gasCreditUsd": {
+          "type": "number"
+        },
+        "scannerIntervalSec": {
+          "type": "integer"
+        },
+        "hasVaultBackup": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "fundingMode", "agentName", "mode", "shadowMode", "killSwitch", "createdAt", "updatedAt"]
+    },
+    "EncryptedVaultEntry": {
+      "title": "EncryptedVaultEntry",
+      "description": "Client-side passphrase-encrypted secret blob (PBKDF2WithHmacSHA256 + AES-256-GCM). Plaintext keys are never stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "secretName": {
+          "type": "string",
+          "description": "Logical VaultSecret envName key."
+        },
+        "ciphertextB64": {
+          "type": "string",
+          "description": "Base64-encoded AES-256-GCM ciphertext."
+        },
+        "saltB64": {
+          "type": "string",
+          "description": "Base64-encoded random 16-byte PBKDF2 salt."
+        },
+        "ivB64": {
+          "type": "string",
+          "description": "Base64-encoded random 12-byte GCM IV."
+        },
+        "iterations": {
+          "type": "integer",
+          "description": "PBKDF2 iteration count."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "secretName", "ciphertextB64", "saltB64", "ivB64", "iterations", "createdAt", "updatedAt"]
+    }
+  },
+  "auth": {
+    "providers": ["google.com"]
+  },
+  "firestore": {
+    "/users/{userId}/config/{configId}": {
+      "schema": { "$ref": "#/entities/UserConfig" },
+      "description": "User-owned BaseAgent configuration and contract addresses (configId = 'main')."
+    },
+    "/users/{userId}/vault/{secretId}": {
+      "schema": { "$ref": "#/entities/EncryptedVaultEntry" },
+      "description": "User-owned client-side passphrase-encrypted secret blobs keyed by VaultSecret.envName."
+    }
+  }
+}

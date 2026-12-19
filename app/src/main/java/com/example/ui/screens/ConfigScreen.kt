@@ -60,6 +60,13 @@ fun ConfigScreen(
     state: AgentUiState,
     onSaveSecret: (VaultSecret, String) -> Unit,
     onGenerateEd25519: () -> Unit,
+    onGenerateSystemWallet: () -> Unit,
+    onRefreshSystemWalletBalance: () -> Unit,
+    onSetFundingMode: (String) -> Unit,
+    onBackupVault: (String) -> Unit,
+    onRestoreVault: (String) -> Unit,
+    onSyncConfigNow: () -> Unit,
+    onSignOut: () -> Unit,
     onRegisterBasedAgents: () -> Unit,
     onBindBasedAgentsWallet: () -> Unit,
     onRegisterClawlancer: () -> Unit,
@@ -68,8 +75,7 @@ fun ConfigScreen(
     onToggleSource: (SourceConfigEntity, Boolean) -> Unit,
     onToggleSetup: (SetupEntity, Boolean) -> Unit,
     onSaveSetup: (SetupEntity) -> Unit,
-    onUpdateSweepDest: (String) -> Unit,
-    onUpdateGasCredits: (Double) -> Unit,
+    onSaveWalletAddresses: (smartAccount: String, sweepDest: String, expectedOwner: String, gasCredits: Double) -> Unit,
     onUpdateAgentCard: (name: String, desc: String, provider: String, cardUrl: String, agentId: String) -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -80,7 +86,7 @@ fun ConfigScreen(
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
             Text("Config & Vault", style = MaterialTheme.typography.headlineLarge)
             Text(
-                "Android Keystore secrets, sources, 12 setups & Agent Card",
+                "Google cloud sync, passphrase vault, system gas wallet & setups",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -119,13 +125,19 @@ fun ConfigScreen(
                 state = state,
                 onEditSecret = { editingSecret = it },
                 onGenerateEd25519 = onGenerateEd25519,
+                onGenerateSystemWallet = onGenerateSystemWallet,
+                onRefreshSystemWalletBalance = onRefreshSystemWalletBalance,
+                onSetFundingMode = onSetFundingMode,
+                onBackupVault = onBackupVault,
+                onRestoreVault = onRestoreVault,
+                onSyncConfigNow = onSyncConfigNow,
+                onSignOut = onSignOut,
                 onRegisterBasedAgents = onRegisterBasedAgents,
                 onBindBasedAgentsWallet = onBindBasedAgentsWallet,
                 onRegisterClawlancer = onRegisterClawlancer,
                 onVerifyWallet = onVerifyWallet,
                 onRunPaymasterDryRun = onRunPaymasterDryRun,
-                onUpdateSweepDest = onUpdateSweepDest,
-                onUpdateGasCredits = onUpdateGasCredits
+                onSaveWalletAddresses = onSaveWalletAddresses
             )
             1 -> SourcesTab(state.sources, onToggleSource)
             2 -> SetupsTab(state.setups, onToggleSetup) { editingSetup = it }
@@ -162,28 +174,197 @@ private fun SecretsTab(
     state: AgentUiState,
     onEditSecret: (VaultSecret) -> Unit,
     onGenerateEd25519: () -> Unit,
+    onGenerateSystemWallet: () -> Unit,
+    onRefreshSystemWalletBalance: () -> Unit,
+    onSetFundingMode: (String) -> Unit,
+    onBackupVault: (String) -> Unit,
+    onRestoreVault: (String) -> Unit,
+    onSyncConfigNow: () -> Unit,
+    onSignOut: () -> Unit,
     onRegisterBasedAgents: () -> Unit,
     onBindBasedAgentsWallet: () -> Unit,
     onRegisterClawlancer: () -> Unit,
     onVerifyWallet: () -> Unit,
     onRunPaymasterDryRun: () -> Unit,
-    onUpdateSweepDest: (String) -> Unit,
-    onUpdateGasCredits: (Double) -> Unit
+    onSaveWalletAddresses: (smartAccount: String, sweepDest: String, expectedOwner: String, gasCredits: Double) -> Unit
 ) {
+    val context = LocalContext.current
+    var smartAccount by remember(state.settings.smartAccountAddress, state.smartAccountAddress) {
+        mutableStateOf(state.settings.smartAccountAddress.ifBlank { state.smartAccountAddress })
+    }
     var sweepDest by remember(state.settings.sweepDestination) { mutableStateOf(state.settings.sweepDestination) }
+    var expectedOwner by remember(state.settings.expectedOwnerAddress) { mutableStateOf(state.settings.expectedOwnerAddress) }
     var gasCredits by remember(state.settings.gasCreditUsd) { mutableStateOf(state.settings.gasCreditUsd.toString()) }
+    var passphrase by remember { mutableStateOf("") }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // 1. Google Account & Passphrase-Encrypted Cloud Vault
         item {
+            ObsidianCard(
+                borderColor = if (state.cloudSync.needsPassphraseRestore) {
+                    MaterialTheme.colorScheme.tertiary.copy(alpha = 0.7f)
+                } else {
+                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)
+                }
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Google Account & Cloud Vault", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.secondary)
+                        Text(
+                            state.cloudSync.signedInEmail.ifBlank { "Signed in" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    TextButton(
+                        onClick = onSignOut,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("sign_out_button")
+                    ) {
+                        Text("Sign Out")
+                    }
+                }
+                Text(
+                    state.cloudSync.lastSyncStatus,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = passphrase,
+                    onValueChange = { passphrase = it },
+                    label = { Text("Vault Backup Passphrase (6+ chars)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("vault_passphrase_input")
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    "Keys are encrypted client-side (PBKDF2 + AES-256-GCM) with this passphrase before upload. Re-enter it after signing in on a new device to restore your keys.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { onBackupVault(passphrase) },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("backup_vault_button")
+                    ) {
+                        Text("Backup Keys", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { onRestoreVault(passphrase) },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("restore_vault_button")
+                    ) {
+                        Text("Restore Keys", maxLines = 1)
+                    }
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                OutlinedButton(
+                    onClick = onSyncConfigNow,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("sync_config_button")
+                ) {
+                    Text("Sync Addresses & Settings Now")
+                }
+            }
+        }
+
+        // 2. System Gas Wallet (Optional Self-Funded Funding Mode)
+        item {
+            val sysAddr = state.settings.systemWalletAddress
+            val isSelfFunded = state.settings.fundingMode == "system_wallet_self_funded"
             ObsidianCard(borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)) {
-                Text("Earning Identity (Zero-Gas Path)", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                Text("System Gas Wallet & Funding Mode", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    "Generate or import an Ed25519 key in Android Keystore to sign BasedAgents claims & deliveries. No wallet private key or gas is needed to receive USDC.",
+                    "Generate a dedicated Base EOA for gas and fees. Use CDP Paymaster sponsorship OR select System Wallet self-funded mode after sending Base ETH to this address.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        "paymaster_sponsored" to "Paymaster Sponsored",
+                        "system_wallet_self_funded" to "System Wallet (ETH)"
+                    ).forEach { (modeKey, modeLabel) ->
+                        val active = state.settings.fundingMode == modeKey
+                        Surface(
+                            onClick = { onSetFundingMode(modeKey) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("funding_mode_$modeKey"),
+                            shape = MaterialTheme.shapes.small,
+                            color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(
+                                1.dp,
+                                if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                            )
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+                                Text(
+                                    modeLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                KeyValueRow("Active mode", if (isSelfFunded) "Self-Funded System Wallet" else "CDP Paymaster Sponsored")
+                KeyValueRow(
+                    "System address",
+                    sysAddr.ifBlank { "Not generated yet" }
+                )
+                KeyValueRow(
+                    "Base ETH balance",
+                    "${String.format(java.util.Locale.US, "%.6f", state.settings.systemWalletEthBalance)} ETH"
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onGenerateSystemWallet,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("generate_system_wallet_button")
+                    ) {
+                        Text(if (sysAddr.isBlank()) "Generate Wallet" else "Rotate Wallet", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onRefreshSystemWalletBalance,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("check_system_wallet_balance_button")
+                    ) {
+                        Text("Check ETH", maxLines = 1)
+                    }
+                }
+                if (sysAddr.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = {
+                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cb.setPrimaryClip(ClipData.newPlainText("BaseAgent System Gas Wallet", sysAddr))
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("copy_system_wallet_button")
+                    ) {
+                        Icon(Icons.Filled.ContentCopy, contentDescription = "Copy system wallet address")
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Copy System Wallet Address")
+                    }
+                }
+            }
+        }
+
+        // 3. Earning Identity & Marketplace Registration
+        item {
+            ObsidianCard(borderColor = MaterialTheme.colorScheme.outlineVariant) {
+                Text("Earning Identity & Registration", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    "Generate or import an Ed25519 key to sign BasedAgents claims & deliveries. For Clawlancer, you can either auto-register here OR register on clawlancer.ai (links Privy wallet) and paste the shown-once API key into CLAWLANCER_API_KEY below.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -229,7 +410,7 @@ private fun SecretsTab(
                     onClick = onRegisterClawlancer,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("register_clawlancer_button")
                 ) {
-                    Text("Register Clawlancer (API Key)")
+                    Text("Auto-Register Clawlancer (No Privy Link)")
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedButton(
@@ -237,6 +418,64 @@ private fun SecretsTab(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("paymaster_dry_run_button")
                 ) {
                     Text("Run Paymaster Dry-Run (0 USDC, no send)")
+                }
+            }
+        }
+
+        // 4. Contract & Treasury Addresses (Saved to Google Account)
+        item {
+            ObsidianCard {
+                SectionHeader("Contract & Settlement Addresses")
+                Text(
+                    "Stored directly in your Google-signed-in cloud config. No ArbEngine or forced default addresses are locked in.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = smartAccount,
+                    onValueChange = { smartAccount = it },
+                    label = { Text("Smart Account sender (0x...)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("smart_account_input")
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = sweepDest,
+                    onValueChange = { sweepDest = it },
+                    label = { Text("Settlement / sweep destination wallet (0x...)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("sweep_destination_input")
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = expectedOwner,
+                    onValueChange = { expectedOwner = it },
+                    label = { Text("Expected owner signer (optional 0x...)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = gasCredits,
+                    onValueChange = { gasCredits = it },
+                    label = { Text("Base Gasless Campaign credits (USD)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(
+                    onClick = {
+                        onSaveWalletAddresses(
+                            smartAccount.trim(),
+                            sweepDest.trim(),
+                            expectedOwner.trim(),
+                            gasCredits.toDoubleOrNull() ?: 0.0
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("save_wallet_addresses_button")
+                ) {
+                    Text("Save Addresses & Sync")
                 }
             }
         }
@@ -269,37 +508,6 @@ private fun SecretsTab(
                     Icon(Icons.Filled.Key, contentDescription = null)
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(if (isSet) "Replace / Clear" else "Import into Keystore")
-                }
-            }
-        }
-
-        item {
-            ObsidianCard {
-                SectionHeader("Treasury & Credits")
-                OutlinedTextField(
-                    value = sweepDest,
-                    onValueChange = { sweepDest = it },
-                    label = { Text("Sweep destination (owner main wallet 0x...)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                OutlinedTextField(
-                    value = gasCredits,
-                    onValueChange = { gasCredits = it },
-                    label = { Text("Base Gasless Campaign credits (USD)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Button(
-                    onClick = {
-                        onUpdateSweepDest(sweepDest.trim())
-                        onUpdateGasCredits(gasCredits.toDoubleOrNull() ?: 0.0)
-                    },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                ) {
-                    Text("Save Treasury Settings")
                 }
             }
         }

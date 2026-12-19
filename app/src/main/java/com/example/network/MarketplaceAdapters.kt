@@ -472,9 +472,9 @@ internal fun parseTasksArray(sourceId: String, body: String): List<TaskEntity> {
                 ?: obj.optJSONArray("data")
                 ?: obj.optJSONArray("items")
                 ?: obj.optJSONArray("bounties")
-                ?: JSONArray()
+                ?: throw IllegalArgumentException("Unrecognized JSON shape from $sourceId (expected array or tasks/jobs/listings/data/items/bounties)")
         }
-        else -> JSONArray()
+        else -> throw IllegalArgumentException("Non-JSON response from $sourceId: ${trimmed.take(80)}")
     }
     val out = mutableListOf<TaskEntity>()
     for (i in 0 until arr.length()) {

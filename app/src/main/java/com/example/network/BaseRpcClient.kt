@@ -140,6 +140,14 @@ class BaseRpcClient {
         return BigDecimal(atomic).divide(BigDecimal.TEN.pow(ChainConstants.USDC_DECIMALS), 6, RoundingMode.DOWN).toDouble()
     }
 
+    suspend fun getEthBalance(rpcUrl: String, account: String): Double {
+        if (!ChainConstants.isValidEthAddress(account)) return 0.0
+        val res = rpcCall(rpcUrl, "eth_getBalance", JSONArray().put(account).put("latest"))
+        val clean = res.optString("result", "0x0").removePrefix("0x").ifBlank { "0" }
+        val wei = BigInteger(clean, 16)
+        return BigDecimal(wei).divide(BigDecimal.TEN.pow(18), 8, RoundingMode.DOWN).toDouble()
+    }
+
     suspend fun getAgentNonce(rpcUrl: String, sender: String): BigInteger {
         val rawHex = ethCall(rpcUrl, ChainConstants.ENTRYPOINT_V06_ADDRESS, EthCrypto.encodeGetNonce(sender))
         return BigInteger(rawHex.removePrefix("0x").ifBlank { "0" }, 16)
@@ -181,10 +189,12 @@ class BaseRpcClient {
             val epOk = entryPointOnchain.equals(ChainConstants.ENTRYPOINT_V06_ADDRESS, ignoreCase = true)
             val balance = getUsdcBalance(rpcUrl, smartAccount)
 
+            var keyParseError: String? = null
             val derived = ownerPrivateKeyHex?.takeIf { it.isNotBlank() }?.let {
                 try {
                     EthCrypto.deriveEthAddress(it)
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    keyParseError = e.message ?: "Invalid private key format"
                     null
                 }
             }
@@ -194,6 +204,7 @@ class BaseRpcClient {
 
             val detail = when {
                 !epOk -> "EntryPoint mismatch: found $entryPointOnchain (expected v0.6 ${ChainConstants.ENTRYPOINT_V06_ADDRESS})"
+                keyParseError != null -> "Invalid AGENT_OWNER_PRIVATE_KEY: $keyParseError"
                 derived == null -> "Read-only verified (EntryPoint v0.6). Import AGENT_OWNER_PRIVATE_KEY to unlock sends."
                 !ownerMatches -> "Owner mismatch: derived $derived != onchain owner() $ownerOnchain"
                 !expectedMatches -> "Derived signer does not match EXPECTED_OWNER_ADDRESS"
@@ -431,8 +442,8 @@ class BaseRpcClient {
             if (!ChainConstants.isValidEthAddress(destination)) {
                 return UserOpSendResult(false, error = "Invalid sweep destination")
             }
-            if (destination.equals(smartAccount, true) || destination.lowercase() in ChainConstants.BLOCKED_INNER_TARGETS) {
-                return UserOpSendResult(false, error = "Blocked sweep destination")
+            if (destination.equals(smartAccount, true)) {
+                return UserOpSendResult(false, error = "Destination cannot equal sender SMART_ACCOUNT_ADDRESS")
             }
             val atomic = BigDecimal.valueOf(amountUsd).multiply(BigDecimal.TEN.pow(ChainConstants.USDC_DECIMALS)).toBigInteger()
             if (atomic <= BigInteger.ZERO) {
@@ -448,9 +459,19 @@ class BaseRpcClient {
             val baseFee = parseHexBigInt(gasPriceHex)
             val maxPriority = BigInteger.valueOf(1_000_000L)
             val maxFee = baseFee.multiply(BigInteger.valueOf(12L)).divide(BigInteger.TEN).max(maxPriority.add(baseFee))
+            if (maxPriority <= BigInteger.ZERO || maxFee <= BigInteger.ZERO || maxPriority > maxFee) {
+                return UserOpSendResult(false, error = "Invalid EIP-1559 fees (maxFee=$maxFee, maxPriority=$maxPriority)")
+            }
             val maxFeeGweiDec = BigDecimal(maxFee).divide(BigDecimal.TEN.pow(9), 6, RoundingMode.HALF_UP)
             if (maxFeeGweiDec.toDouble() > settings.maxFeeGwei) {
                 return UserOpSendResult(false, error = "maxFeePerGas $maxFeeGweiDec gwei exceeds cap ${settings.maxFeeGwei}")
+            }
+
+            // Appendix A: verify onchain owner() before building live send
+            val ownerHex = ethCall(rpcUrl, smartAccount, ChainConstants.SELECTOR_OWNER)
+            val ownerOnchain = if (ownerHex.length >= 66) "0x" + ownerHex.takeLast(40) else ""
+            if (!ChainConstants.isValidEthAddress(ownerOnchain)) {
+                return UserOpSendResult(false, error = "Could not read valid onchain owner() on $smartAccount")
             }
 
             val baseOp = UserOpV06(
@@ -468,7 +489,10 @@ class BaseRpcClient {
                 "pm_getPaymasterStubData",
                 JSONArray().put(userOpToJson(baseOp)).put(ChainConstants.ENTRYPOINT_V06_ADDRESS).put(ChainConstants.CHAIN_ID_HEX).put(JSONObject())
             )
-            if (stubRes.has("error")) return UserOpSendResult(false, error = stubRes.getJSONObject("error").optString("message"), sponsorshipRefused = true)
+            if (stubRes.has("error")) {
+                val err = stubRes.getJSONObject("error").optString("message")
+                return UserOpSendResult(false, error = "pm_getPaymasterStubData: $err", sponsorshipRefused = isPaymasterRefusal(err))
+            }
             val stubbedOp = baseOp.copy(paymasterAndData = stubRes.optJSONObject("result")?.optString("paymasterAndData") ?: "0x")
 
             val estRes = rpcCall(
@@ -476,13 +500,13 @@ class BaseRpcClient {
                 "eth_estimateUserOperationGas",
                 JSONArray().put(userOpToJson(stubbedOp)).put(ChainConstants.ENTRYPOINT_V06_ADDRESS)
             )
-            if (estRes.has("error")) return UserOpSendResult(false, error = estRes.getJSONObject("error").optString("message"))
+            if (estRes.has("error")) return UserOpSendResult(false, error = "eth_estimateUserOperationGas: ${estRes.getJSONObject("error").optString("message")}")
             val estObj = estRes.getJSONObject("result")
             val paddedCall = parseHexBigInt(estObj.optString("callGasLimit")).multiply(BigInteger.valueOf(15)).divide(BigInteger.TEN).max(BigInteger.valueOf(settings.callGasFloor))
             val paddedVer = parseHexBigInt(estObj.optString("verificationGasLimit")).multiply(BigInteger.valueOf(15)).divide(BigInteger.TEN).max(BigInteger.valueOf(settings.verificationGasFloor))
             val paddedPre = parseHexBigInt(estObj.optString("preVerificationGas")).multiply(BigInteger.valueOf(2)).max(BigInteger.valueOf(settings.preVerificationGasFloor))
             if (paddedCall > BigInteger.valueOf(settings.callGasCeiling) || paddedVer > BigInteger.valueOf(settings.verificationGasCeiling) || paddedPre > BigInteger.valueOf(settings.preVerificationGasCeiling)) {
-                return UserOpSendResult(false, error = "Padded gas exceeds hard ceiling")
+                return UserOpSendResult(false, error = "Padded gas exceeds hard ceiling (call=$paddedCall ver=$paddedVer pre=$paddedPre)")
             }
 
             val gasReadyOp = stubbedOp.copy(callGasLimit = paddedCall, verificationGasLimit = paddedVer, preVerificationGas = paddedPre)
@@ -491,7 +515,10 @@ class BaseRpcClient {
                 "pm_getPaymasterData",
                 JSONArray().put(userOpToJson(gasReadyOp)).put(ChainConstants.ENTRYPOINT_V06_ADDRESS).put(ChainConstants.CHAIN_ID_HEX).put(JSONObject())
             )
-            if (finalPmRes.has("error")) return UserOpSendResult(false, error = finalPmRes.getJSONObject("error").optString("message"), sponsorshipRefused = true)
+            if (finalPmRes.has("error")) {
+                val err = finalPmRes.getJSONObject("error").optString("message")
+                return UserOpSendResult(false, error = "pm_getPaymasterData: $err", sponsorshipRefused = isPaymasterRefusal(err))
+            }
             val finalPmData = finalPmRes.optJSONObject("result")?.optString("paymasterAndData") ?: "0x"
             val decoded = EthCrypto.decodePaymasterAndData(finalPmData)
                 ?: return UserOpSendResult(false, error = "Invalid paymasterAndData")
@@ -502,15 +529,20 @@ class BaseRpcClient {
             val readyOp = gasReadyOp.copy(paymasterAndData = finalPmData)
             val userOpHashHex = EthCrypto.computeUserOpHashV06(readyOp)
             val onchainHash = getEntryPointUserOpHash(rpcUrl, readyOp)
-            if (onchainHash != null && !onchainHash.equals(userOpHashHex, ignoreCase = true)) {
+                ?: return UserOpSendResult(false, userOpHash = userOpHashHex, error = "Refused: EntryPoint getUserOpHash eth_call failed (cannot verify hash before send)")
+            if (!onchainHash.equals(userOpHashHex, ignoreCase = true)) {
                 return UserOpSendResult(false, userOpHash = userOpHashHex, error = "Refused: EntryPoint getUserOpHash mismatch ($onchainHash != $userOpHashHex)")
             }
             val hashBytes = EthCrypto.hexToBytes(userOpHashHex)
             val signature = EthCrypto.personalSign(ownerPrivateKeyHex, hashBytes)
+            val sigBytes = EthCrypto.hexToBytes(signature)
+            if (sigBytes.size != 65) {
+                return UserOpSendResult(false, error = "Invalid signature length: ${sigBytes.size} (expected 65)")
+            }
             val recovered = EthCrypto.recoverPersonalSigner(hashBytes, signature)
             val expectedSigner = EthCrypto.deriveEthAddress(ownerPrivateKeyHex)
-            if (!recovered.equals(expectedSigner, ignoreCase = true)) {
-                return UserOpSendResult(false, error = "Signer recovery mismatch before send")
+            if (!recovered.equals(expectedSigner, ignoreCase = true) || !recovered.equals(ownerOnchain, ignoreCase = true)) {
+                return UserOpSendResult(false, error = "Signer recovery mismatch before send (recovered=$recovered owner=$ownerOnchain)")
             }
 
             val signedOp = readyOp.copy(signature = signature)
@@ -520,8 +552,15 @@ class BaseRpcClient {
                 JSONArray().put(userOpToJson(signedOp)).put(ChainConstants.ENTRYPOINT_V06_ADDRESS)
             )
             if (sendRes.has("error")) {
-                val errMsg = sendRes.getJSONObject("error").optString("message", "eth_sendUserOperation error")
-                return UserOpSendResult(false, userOpHash = userOpHashHex, error = errMsg, sponsorshipRefused = errMsg.contains("sponsor", true) || errMsg.contains("DENIED", true))
+                val errObj = sendRes.getJSONObject("error")
+                val errCode = errObj.optInt("code", 0)
+                val errMsg = errObj.optString("message", "eth_sendUserOperation error")
+                return UserOpSendResult(
+                    ok = false,
+                    userOpHash = userOpHashHex,
+                    error = "[$errCode] $errMsg",
+                    sponsorshipRefused = isPaymasterRefusal(errMsg, errCode)
+                )
             }
             val opHash = sendRes.optString("result", userOpHashHex)
 
@@ -570,6 +609,19 @@ class BaseRpcClient {
     private fun parseHexBigInt(hex: String): BigInteger {
         val clean = hex.trim().removePrefix("0x").ifBlank { "0" }
         return BigInteger(clean, 16)
+    }
+
+    private fun isPaymasterRefusal(message: String, code: Int = 0): Boolean {
+        val m = message.lowercase()
+        return code == -32001 ||
+            "denied" in m ||
+            "sponsor" in m ||
+            "not in allowed contracts" in m ||
+            "not in allowed methods" in m ||
+            "spend limit" in m ||
+            "aa32" in m ||
+            "aa34" in m ||
+            "paymaster" in m
     }
 
     private fun failHealth(msg: String) = PaymasterHealthResult(

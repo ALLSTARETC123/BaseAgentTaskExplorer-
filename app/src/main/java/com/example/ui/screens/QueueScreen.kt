@@ -38,6 +38,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +63,7 @@ fun QueueScreen(
     var selectedTab by remember { mutableIntStateOf(0) }
     var showAddDialog by remember { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
 
     val queuedTasks = remember(state.tasks) {
         state.tasks.filter { it.state == TaskState.QUEUED }
@@ -222,7 +225,16 @@ fun QueueScreen(
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (task.externalUrl.startsWith("https://")) {
                                         OutlinedButton(
-                                            onClick = { runCatching { uriHandler.openUri(task.externalUrl) } },
+                                            onClick = {
+                                                runCatching { uriHandler.openUri(task.externalUrl) }
+                                                    .onFailure {
+                                                        Toast.makeText(
+                                                            context,
+                                                            "Couldn't open link: ${it.message ?: "no browser available"}",
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    }
+                                            },
                                             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("open_signal_${task.extId}")
                                         ) {
                                             Icon(Icons.Filled.OpenInBrowser, contentDescription = null)

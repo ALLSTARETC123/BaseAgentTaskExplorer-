@@ -21,7 +21,7 @@ import androidx.room.RoomDatabase
         ActivityLogEntity::class,
         SettingsEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AgentDatabase : RoomDatabase() {

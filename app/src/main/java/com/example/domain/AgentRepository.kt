@@ -7,6 +7,7 @@ import com.example.core.ChainConstants
 import com.example.core.SecureKeyVault
 import com.example.core.VaultSecret
 import com.example.crypto.Ed25519Identity
+import com.example.crypto.EthCrypto
 import com.example.data.ActivityLogEntity
 import com.example.data.AgentDao
 import com.example.data.ClaimEntity
@@ -177,8 +178,17 @@ class AgentRepository(
     suspend fun saveSecret(secret: VaultSecret, rawValue: String): Boolean {
         val ok = vault.putSecret(secret, rawValue)
         if (ok) {
-            if (secret == VaultSecret.BASEDAGENTS_ED25519_KEY) {
-                syncEd25519IdentityRecord()
+            when (secret) {
+                VaultSecret.BASEDAGENTS_ED25519_KEY -> syncEd25519IdentityRecord()
+                VaultSecret.SMART_ACCOUNT_ADDRESS -> updateSettings { it.copy(smartAccountAddress = rawValue.trim()) }
+                VaultSecret.EXPECTED_OWNER_ADDRESS -> updateSettings { it.copy(expectedOwnerAddress = rawValue.trim()) }
+                VaultSecret.SYSTEM_WALLET_PRIVATE_KEY -> {
+                    val derived = if (rawValue.isBlank()) "" else {
+                        runCatching { EthCrypto.deriveEthAddress(rawValue.trim()) }.getOrDefault("")
+                    }
+                    updateSettings { it.copy(systemWalletAddress = derived) }
+                }
+                else -> {}
             }
             log("secrets", "save_${secret.envName}", if (rawValue.isBlank()) "cleared" else "encrypted_in_keystore")
         }
@@ -193,6 +203,68 @@ class AgentRepository(
         syncEd25519IdentityRecord()
         log("identity", "ed25519_keygen", "created ${id.agentId}")
         id.agentId
+    }
+
+    suspend fun generateSystemGasWallet(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val privHex = EthCrypto.generateSecp256k1PrivateKeyHex()
+            val address = EthCrypto.deriveEthAddress(privHex)
+            val saved = vault.putSecret(VaultSecret.SYSTEM_WALLET_PRIVATE_KEY, privHex)
+            require(saved) { "Android Keystore failed to save system wallet key" }
+            updateSettings {
+                it.copy(
+                    systemWalletAddress = address,
+                    systemWalletEthBalance = 0.0
+                )
+            }
+            log("wallet", "system_wallet_keygen", "created $address")
+            address
+        }
+    }
+
+    suspend fun refreshSystemWalletBalance(): Result<Double> = withContext(Dispatchers.IO) {
+        runCatching {
+            val settings = dao.getSettings() ?: DefaultSeedData.defaultSettings()
+            val addr = settings.systemWalletAddress.ifBlank {
+                vault.getSecret(VaultSecret.SYSTEM_WALLET_PRIVATE_KEY)
+                    ?.let { runCatching { EthCrypto.deriveEthAddress(it) }.getOrNull() }
+                    .orEmpty()
+            }
+            require(ChainConstants.isValidEthAddress(addr)) { "Generate or import a System Gas Wallet first" }
+            val eth = rpcClient.getEthBalance(vault.getBaseRpcUrl(), addr)
+            updateSettings { it.copy(systemWalletAddress = addr, systemWalletEthBalance = eth) }
+            log("wallet", "system_wallet_balance", "$eth ETH on $addr")
+            eth
+        }
+    }
+
+    suspend fun getAllVaultSecrets(): Map<VaultSecret, String> = withContext(Dispatchers.IO) {
+        vault.allSetSecrets()
+    }
+
+    suspend fun restoreVaultSecrets(secrets: Map<VaultSecret, String>): Int = withContext(Dispatchers.IO) {
+        var count = 0
+        for ((secret, value) in secrets) {
+            if (value.isNotBlank() && vault.putSecret(secret, value)) {
+                count++
+            }
+        }
+        syncEd25519IdentityRecord()
+        // Sync derived system wallet address & smart account metadata to SettingsEntity
+        val sysAddr = vault.getSecret(VaultSecret.SYSTEM_WALLET_PRIVATE_KEY)?.let {
+            runCatching { EthCrypto.deriveEthAddress(it) }.getOrNull()
+        }.orEmpty()
+        val saAddr = vault.getSmartAccountAddress()
+        val expOwner = vault.getSecret(VaultSecret.EXPECTED_OWNER_ADDRESS).orEmpty()
+        updateSettings {
+            it.copy(
+                systemWalletAddress = sysAddr.ifBlank { it.systemWalletAddress },
+                smartAccountAddress = saAddr.ifBlank { it.smartAccountAddress },
+                expectedOwnerAddress = expOwner.ifBlank { it.expectedOwnerAddress }
+            )
+        }
+        log("vault", "cloud_restore", "restored $count secrets into Android Keystore")
+        count
     }
 
     private suspend fun syncEd25519IdentityRecord() {
@@ -366,10 +438,10 @@ class AgentRepository(
                     healthStatus = if (result.ok) "healthy" else "degraded",
                     healthDetail = result.detail,
                     lastPollAt = System.currentTimeMillis(),
-                    lastTaskCount = result.tasks.size,
+                    lastTaskCount = if (result.httpCode == 304) src.lastTaskCount else result.tasks.size,
                     lastHttpCode = result.httpCode,
                     lastLatencyMs = latency,
-                    lastContentType = if (result.ok) "application/json" else "",
+                    lastContentType = if (result.ok && result.httpCode != 304) "application/json" else src.lastContentType,
                     rateUsedThisHour = src.rateUsedThisHour + 1
                 )
             )
@@ -460,11 +532,11 @@ class AgentRepository(
             updateSettings { it.copy(consecutiveEmptyPolls = newEmptyCount) }
         }
 
-        // In active_scan / working mode, advance top Base USDC queued task when shadowMode & killSwitch are off
+        // In active_scan / working mode, advance queued Base USDC tasks when shadowMode & killSwitch are off (no single-task cap)
         if (!settings.killSwitch && !settings.shadowMode && settings.mode != "idle") {
-            val queued = dao.getTopQueuedTasks(1)
-            if (queued.isNotEmpty() && dao.getActiveWorkTasks().isEmpty()) {
-                attemptClaim(queued.first())
+            val queued = dao.getTopQueuedTasks(5)
+            for (next in queued) {
+                attemptClaim(next)
             }
         }
         val backoffNote = if (newEmptyCount >= 3) " • idle backoff ${settings.idlePollIntervalSec}s" else ""
@@ -544,7 +616,6 @@ class AgentRepository(
     suspend fun attemptClaim(task: TaskEntity): String {
         val settings = dao.getSettings() ?: DefaultSeedData.defaultSettings()
         if (settings.killSwitch) return "Kill switch active"
-        if (settings.shadowMode) return "Shadow mode active (claim suppressed)"
 
         if (task.source == "local_manual" || task.source in externalSourceIds) {
             val now = System.currentTimeMillis()
@@ -553,6 +624,8 @@ class AgentRepository(
             log(task.source, "stage_draft", if (task.source == "local_manual") "claimed local test task" else "staged for local draft (manual submit)")
             return if (task.source == "local_manual") "Claimed local task" else "Staged in Live Work — tap Run to draft deliverable"
         }
+
+        if (settings.shadowMode) return "Shadow mode active (claim suppressed)"
 
         val adapter = adapters.firstOrNull { it.id == task.source }
             ?: return "No adapter for ${task.source}"
@@ -609,16 +682,9 @@ class AgentRepository(
             log(task.source, "worker_0llm", "${setup.id} on ${task.extId}")
             deterministicResult
         } else {
-            // Invariant I4: Enforce rolling hourly free-tier LLM call bucket
             val llmCallsHr = getLlmCallsLastHour()
-            if (llmCallsHr >= settings.maxLlmCallsPerHour) {
-                val msg = "Free-LLM quota reached ($llmCallsHr/${settings.maxLlmCallsPerHour}/hr) — pausing LLM worker; 0-LLM tasks continue"
-                dao.upsertTask(task.copy(state = TaskState.CLAIMED, validationSummary = msg, updatedAt = System.currentTimeMillis()))
-                log("quota", "llm_bucket_pause", "paused", msg)
-                return msg
-            }
             dao.upsertRun(RunEntity(runId, task.id, setup.id, setup.modelName, start, null, 0, 0, 0.0, "running", "Executing with ${setup.modelName}"))
-            log(task.source, "worker_start", "${setup.id} on ${task.extId} (LLM ${llmCallsHr + 1}/${settings.maxLlmCallsPerHour}/hr)")
+            log(task.source, "worker_start", "${setup.id} on ${task.extId} (LLM #${llmCallsHr + 1} this hr)")
             worker.executeTask(task, setup, priorFeedback = task.validationSummary.takeIf { task.retryCount > 0 })
         }
 
@@ -772,7 +838,9 @@ class AgentRepository(
             )
         )
         val detail = if (res.ok) {
-            "Healthy (194B paymasterData, call=${res.callGasPadded}, ver=${res.verificationGasPadded}, pre=${res.preVerificationGasPadded}) — stopped before send"
+            val windowSec = if (pm != null && pm.validUntilSec > pm.validAfterSec) pm.validUntilSec - pm.validAfterSec else 0L
+            val warn = if (pm != null && !pm.isExpectedAddress) " • WARN paymaster rotated: ${pm.paymasterAddress}" else ""
+            "Healthy (194B paymasterData, window=${windowSec}s, call=${res.callGasPadded}, ver=${res.verificationGasPadded}, pre=${res.preVerificationGasPadded})$warn — stopped before send"
         } else {
             res.error ?: "Paymaster dry-run failed"
         }
@@ -795,8 +863,8 @@ class AgentRepository(
         if (!ChainConstants.isValidEthAddress(dest)) {
             return "Sweep blocked: sweep_destination is unset or invalid"
         }
-        if (dest.equals(smartAccount, ignoreCase = true) || dest.lowercase() in ChainConstants.BLOCKED_INNER_TARGETS) {
-            return "Sweep blocked: destination cannot be SMART_ACCOUNT, ArbExecutor, or deployment proxy"
+        if (dest.equals(smartAccount, ignoreCase = true)) {
+            return "Sweep blocked: destination cannot equal sender SMART_ACCOUNT_ADDRESS"
         }
         val unswept = getUnsweptEarnedUsd()
         if (unswept <= 0.0) {
@@ -830,8 +898,8 @@ class AgentRepository(
         if (!ChainConstants.isValidEthAddress(dest)) {
             return "Sweep blocked: sweep_destination is unset or invalid"
         }
-        if (dest.equals(smartAccount, ignoreCase = true) || dest.lowercase() in ChainConstants.BLOCKED_INNER_TARGETS) {
-            return "Sweep blocked: destination cannot be SMART_ACCOUNT, ArbExecutor, or deployment proxy"
+        if (dest.equals(smartAccount, ignoreCase = true)) {
+            return "Sweep blocked: destination cannot equal sender SMART_ACCOUNT_ADDRESS"
         }
         val unswept = getUnsweptEarnedUsd()
         if (unswept <= 0.0) {
