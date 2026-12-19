@@ -1,0 +1,6 @@
+{
+  "name": "BaseAgent",
+  "description": "Autonomous Base mainnet task agent control node with zero-capital curation, live bond-free marketplace discovery, Gemini AI task workers, and EntryPoint v0.6 smart-account inspection.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

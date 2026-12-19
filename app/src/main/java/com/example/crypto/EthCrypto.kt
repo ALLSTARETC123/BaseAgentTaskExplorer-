@@ -1,0 +1,404 @@
+package com.example.crypto
+
+import com.example.core.ChainConstants
+import org.bouncycastle.asn1.x9.X9ECParameters
+import org.bouncycastle.crypto.digests.KeccakDigest
+import org.bouncycastle.crypto.digests.SHA256Digest
+import org.bouncycastle.crypto.ec.CustomNamedCurves
+import org.bouncycastle.crypto.params.ECDomainParameters
+import org.bouncycastle.crypto.params.ECPrivateKeyParameters
+import org.bouncycastle.crypto.signers.ECDSASigner
+import org.bouncycastle.crypto.signers.HMacDSAKCalculator
+import org.bouncycastle.math.ec.ECAlgorithms
+import org.bouncycastle.math.ec.ECPoint
+import java.io.ByteArrayOutputStream
+import java.math.BigInteger
+import java.nio.ByteBuffer
+
+data class DecodedPaymasterData(
+    val paymasterAddress: String,
+    val validUntilSec: Long,
+    val validAfterSec: Long,
+    val sponsorUuidHex: String,
+    val byteLength: Int,
+    val isExpectedAddress: Boolean,
+    val isWindowValid: Boolean
+)
+
+data class VerifiedBatchCall(
+    val valid: Boolean,
+    val targets: List<String>,
+    val error: String? = null
+)
+
+data class UserOpV06(
+    val sender: String,
+    val nonce: BigInteger,
+    val initCode: String = "0x",
+    val callData: String,
+    val callGasLimit: BigInteger,
+    val verificationGasLimit: BigInteger,
+    val preVerificationGas: BigInteger,
+    val maxFeePerGas: BigInteger,
+    val maxPriorityFeePerGas: BigInteger,
+    val paymasterAndData: String = "0x",
+    val signature: String = ChainConstants.STUB_SIGNATURE_HEX
+)
+
+object EthCrypto {
+    private val curveParams: X9ECParameters = CustomNamedCurves.getByName("secp256k1")
+    private val domainParams = ECDomainParameters(curveParams.curve, curveParams.g, curveParams.n, curveParams.h)
+    private val HALF_CURVE_ORDER: BigInteger = curveParams.n.shiftRight(1)
+
+    fun keccak256(input: ByteArray): ByteArray {
+        val digest = KeccakDigest(256)
+        digest.update(input, 0, input.size)
+        val out = ByteArray(32)
+        digest.doFinal(out, 0)
+        return out
+    }
+
+    fun toHex(bytes: ByteArray, prefix: Boolean = true): String {
+        val chars = "0123456789abcdef".toCharArray()
+        val sb = StringBuilder(bytes.size * 2 + if (prefix) 2 else 0)
+        if (prefix) sb.append("0x")
+        for (b in bytes) {
+            val v = b.toInt() and 0xFF
+            sb.append(chars[v ushr 4])
+            sb.append(chars[v and 0x0F])
+        }
+        return sb.toString()
+    }
+
+    fun hexToBytes(hex: String): ByteArray {
+        val clean = hex.trim().removePrefix("0x").removePrefix("0X")
+        if (clean.isEmpty()) return ByteArray(0)
+        val normalized = if (clean.length % 2 == 1) "0$clean" else clean
+        val out = ByteArray(normalized.length / 2)
+        for (i in out.indices) {
+            val idx = i * 2
+            out[i] = normalized.substring(idx, idx + 2).toInt(16).toByte()
+        }
+        return out
+    }
+
+    fun padLeft32(bytes: ByteArray): ByteArray {
+        val out = ByteArray(32)
+        val copyLen = minOf(bytes.size, 32)
+        System.arraycopy(bytes, bytes.size - copyLen, out, 32 - copyLen, copyLen)
+        return out
+    }
+
+    fun encodeUint256(value: BigInteger): ByteArray {
+        val raw = value.toByteArray()
+        val unsigned = if (raw.size > 1 && raw[0].toInt() == 0) raw.copyOfRange(1, raw.size) else raw
+        return padLeft32(unsigned)
+    }
+
+    fun encodeAddress(address: String): ByteArray {
+        val bytes = hexToBytes(address)
+        require(bytes.size == 20) { "Invalid address length: ${bytes.size}" }
+        return padLeft32(bytes)
+    }
+
+    fun encodeBytesDynamic(data: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(encodeUint256(BigInteger.valueOf(data.size.toLong())))
+        out.write(data)
+        val rem = data.size % 32
+        if (rem != 0) {
+            out.write(ByteArray(32 - rem))
+        }
+        return out.toByteArray()
+    }
+
+    fun agentNonceKey(): BigInteger {
+        val hash = keccak256(ChainConstants.NONCE_KEY_LABEL.toByteArray(Charsets.UTF_8))
+        // uint192 = 24 bytes
+        return BigInteger(1, hash.copyOfRange(0, 24))
+    }
+
+    fun encodeGetNonce(sender: String, key: BigInteger = agentNonceKey()): String {
+        val out = ByteArrayOutputStream()
+        out.write(hexToBytes(ChainConstants.SELECTOR_GET_NONCE))
+        out.write(encodeAddress(sender))
+        out.write(encodeUint256(key))
+        return toHex(out.toByteArray())
+    }
+
+    fun encodeErc20BalanceOf(account: String): String {
+        val out = ByteArrayOutputStream()
+        out.write(hexToBytes(ChainConstants.SELECTOR_ERC20_BALANCE_OF))
+        out.write(encodeAddress(account))
+        return toHex(out.toByteArray())
+    }
+
+    fun encodeErc20Transfer(to: String, amountAtomic: BigInteger): String {
+        val out = ByteArrayOutputStream()
+        out.write(hexToBytes(ChainConstants.SELECTOR_ERC20_TRANSFER))
+        out.write(encodeAddress(to))
+        out.write(encodeUint256(amountAtomic))
+        return toHex(out.toByteArray())
+    }
+
+    /**
+     * Encodes SimpleAccount executeBatch(address[] dest, bytes[] func) -> selector 0x18dfb3c7.
+     * NO values array (Appendix A).
+     */
+    fun encodeExecuteBatch(dests: List<String>, calls: List<String>): String {
+        require(dests.size == calls.size && dests.isNotEmpty()) { "dests and calls must be non-empty and equal length" }
+        val encodedDestArray = ByteArrayOutputStream().apply {
+            write(encodeUint256(BigInteger.valueOf(dests.size.toLong())))
+            dests.forEach { write(encodeAddress(it)) }
+        }.toByteArray()
+
+        val callChunks = calls.map { encodeBytesDynamic(hexToBytes(it)) }
+        val encodedBytesArray = ByteArrayOutputStream().apply {
+            write(encodeUint256(BigInteger.valueOf(calls.size.toLong())))
+            var offset = calls.size * 32
+            for (chunk in callChunks) {
+                write(encodeUint256(BigInteger.valueOf(offset.toLong())))
+                offset += chunk.size
+            }
+            callChunks.forEach { write(it) }
+        }.toByteArray()
+
+        val out = ByteArrayOutputStream()
+        out.write(hexToBytes(ChainConstants.SELECTOR_EXECUTE_BATCH))
+        out.write(encodeUint256(BigInteger.valueOf(64L)))
+        out.write(encodeUint256(BigInteger.valueOf((64 + encodedDestArray.size).toLong())))
+        out.write(encodedDestArray)
+        out.write(encodedBytesArray)
+        return toHex(out.toByteArray())
+    }
+
+    /**
+     * Decodes executeBatch(address[],bytes[]) back and enforces selector 0x18dfb3c7
+     * and target blocklist (ArbExecutor + deployment proxy).
+     */
+    fun decodeAndVerifyExecuteBatch(callDataHex: String): VerifiedBatchCall {
+        val bytes = hexToBytes(callDataHex)
+        if (bytes.size < 4 + 64) {
+            return VerifiedBatchCall(false, emptyList(), "callData too short")
+        }
+        val selector = toHex(bytes.copyOfRange(0, 4))
+        if (selector != ChainConstants.SELECTOR_EXECUTE_BATCH) {
+            return VerifiedBatchCall(false, emptyList(), "Forbidden selector $selector (expected ${ChainConstants.SELECTOR_EXECUTE_BATCH})")
+        }
+        val body = bytes.copyOfRange(4, bytes.size)
+        return try {
+            val destOffset = BigInteger(1, body.copyOfRange(0, 32)).toInt()
+            if (destOffset < 64 || destOffset + 32 > body.size) {
+                return VerifiedBatchCall(false, emptyList(), "Invalid dest offset")
+            }
+            val destCount = BigInteger(1, body.copyOfRange(destOffset, destOffset + 32)).toInt()
+            if (destCount <= 0 || destCount > 16 || destOffset + 32 + destCount * 32 > body.size) {
+                return VerifiedBatchCall(false, emptyList(), "Invalid dest array count: $destCount")
+            }
+            val targets = mutableListOf<String>()
+            for (i in 0 until destCount) {
+                val start = destOffset + 32 + i * 32
+                val addr = toHex(body.copyOfRange(start + 12, start + 32)).lowercase()
+                if (addr in ChainConstants.BLOCKED_INNER_TARGETS) {
+                    return VerifiedBatchCall(false, targets, "Blocked protected target: $addr")
+                }
+                targets += addr
+            }
+            VerifiedBatchCall(true, targets)
+        } catch (e: Exception) {
+            VerifiedBatchCall(false, emptyList(), "ABI decode error: ${e.message}")
+        }
+    }
+
+    /**
+     * Exact EntryPoint v0.6 getUserOpHash computation.
+     */
+    fun computeUserOpHashV06(
+        op: UserOpV06,
+        entryPoint: String = ChainConstants.ENTRYPOINT_V06_ADDRESS,
+        chainId: Long = ChainConstants.CHAIN_ID
+    ): String {
+        val pack = ByteArrayOutputStream().apply {
+            write(encodeAddress(op.sender))
+            write(encodeUint256(op.nonce))
+            write(keccak256(hexToBytes(op.initCode)))
+            write(keccak256(hexToBytes(op.callData)))
+            write(encodeUint256(op.callGasLimit))
+            write(encodeUint256(op.verificationGasLimit))
+            write(encodeUint256(op.preVerificationGas))
+            write(encodeUint256(op.maxFeePerGas))
+            write(encodeUint256(op.maxPriorityFeePerGas))
+            write(keccak256(hexToBytes(op.paymasterAndData)))
+        }.toByteArray()
+        val innerHash = keccak256(pack)
+        val outer = ByteArrayOutputStream().apply {
+            write(innerHash)
+            write(encodeAddress(entryPoint))
+            write(encodeUint256(BigInteger.valueOf(chainId)))
+        }.toByteArray()
+        return toHex(keccak256(outer))
+    }
+
+    /**
+     * ABI-encodes EntryPoint v0.6 getUserOpHash(UserOperation) for live eth_call cross-check.
+     * Selector is computed dynamically via keccak256 to guarantee accuracy.
+     */
+    fun encodeGetUserOpHashV06(op: UserOpV06): String {
+        val sig = "getUserOpHash((address,uint256,bytes,bytes,uint256,uint256,uint256,uint256,uint256,bytes,bytes))"
+        val selector = keccak256(sig.toByteArray(Charsets.UTF_8)).copyOfRange(0, 4)
+
+        val initBytes = hexToBytes(op.initCode)
+        val callBytes = hexToBytes(op.callData)
+        val pmBytes = hexToBytes(op.paymasterAndData)
+        val sigBytes = hexToBytes(op.signature)
+
+        val initEnc = encodeBytesDynamic(initBytes)
+        val callEnc = encodeBytesDynamic(callBytes)
+        val pmEnc = encodeBytesDynamic(pmBytes)
+        val sigEnc = encodeBytesDynamic(sigBytes)
+
+        val headSize = 11 * 32
+        val initOffset = headSize
+        val callOffset = initOffset + initEnc.size
+        val pmOffset = callOffset + callEnc.size
+        val sigOffset = pmOffset + pmEnc.size
+
+        val tupleBody = ByteArrayOutputStream().apply {
+            write(encodeAddress(op.sender))
+            write(encodeUint256(op.nonce))
+            write(encodeUint256(BigInteger.valueOf(initOffset.toLong())))
+            write(encodeUint256(BigInteger.valueOf(callOffset.toLong())))
+            write(encodeUint256(op.callGasLimit))
+            write(encodeUint256(op.verificationGasLimit))
+            write(encodeUint256(op.preVerificationGas))
+            write(encodeUint256(op.maxFeePerGas))
+            write(encodeUint256(op.maxPriorityFeePerGas))
+            write(encodeUint256(BigInteger.valueOf(pmOffset.toLong())))
+            write(encodeUint256(BigInteger.valueOf(sigOffset.toLong())))
+            write(initEnc)
+            write(callEnc)
+            write(pmEnc)
+            write(sigEnc)
+        }.toByteArray()
+
+        // Outer param 0 is a single dynamic struct tuple -> offset 0x20 followed by tupleBody
+        val out = ByteArrayOutputStream().apply {
+            write(selector)
+            write(encodeUint256(BigInteger.valueOf(32L)))
+            write(tupleBody)
+        }
+        return toHex(out.toByteArray())
+    }
+
+    fun deriveEthAddress(privateKeyHex: String): String {
+        val priv = BigInteger(1, hexToBytes(privateKeyHex))
+        require(priv > BigInteger.ZERO && priv < domainParams.n) { "Invalid secp256k1 private key" }
+        val pubPoint: ECPoint = domainParams.g.multiply(priv).normalize()
+        val uncompressed = pubPoint.getEncoded(false) // 65 bytes: 0x04 || X || Y
+        val hash = keccak256(uncompressed.copyOfRange(1, 65))
+        return toHex(hash.copyOfRange(12, 32))
+    }
+
+    fun personalSignMessageHash(message: ByteArray): ByteArray {
+        val prefix = "\u0019Ethereum Signed Message:\n${message.size}".toByteArray(Charsets.UTF_8)
+        return keccak256(prefix + message)
+    }
+
+    fun personalSign(privateKeyHex: String, message: ByteArray): String {
+        val digest = personalSignMessageHash(message)
+        val priv = BigInteger(1, hexToBytes(privateKeyHex))
+        val signer = ECDSASigner(HMacDSAKCalculator(SHA256Digest()))
+        signer.init(true, ECPrivateKeyParameters(priv, domainParams))
+        val sig = signer.generateSignature(digest)
+        val r = sig[0]
+        var s = sig[1]
+        if (s > HALF_CURVE_ORDER) {
+            s = domainParams.n.subtract(s)
+        }
+        val expectedAddr = deriveEthAddress(privateKeyHex).lowercase()
+        var recId = -1
+        for (i in 0..3) {
+            val recovered = recoverAddress(digest, r, s, i)
+            if (recovered?.lowercase() == expectedAddr) {
+                recId = i
+                break
+            }
+        }
+        require(recId in 0..1) { "Failed to recover secp256k1 signer parity" }
+        val out = ByteArray(65)
+        System.arraycopy(encodeUint256(r), 0, out, 0, 32)
+        System.arraycopy(encodeUint256(s), 0, out, 32, 32)
+        out[64] = (recId + 27).toByte()
+        return toHex(out)
+    }
+
+    fun recoverPersonalSigner(message: ByteArray, signatureHex: String): String? {
+        val sigBytes = hexToBytes(signatureHex)
+        if (sigBytes.size != 65) return null
+        val r = BigInteger(1, sigBytes.copyOfRange(0, 32))
+        val s = BigInteger(1, sigBytes.copyOfRange(32, 64))
+        val v = sigBytes[64].toInt() and 0xFF
+        val recId = if (v >= 27) v - 27 else v
+        if (recId !in 0..3) return null
+        val digest = personalSignMessageHash(message)
+        return recoverAddress(digest, r, s, recId)
+    }
+
+    private fun recoverAddress(hash32: ByteArray, r: BigInteger, s: BigInteger, recId: Int): String? {
+        if (r.signum() <= 0 || s.signum() <= 0 || r >= domainParams.n || s >= domainParams.n) return null
+        val i = BigInteger.valueOf(recId.toLong() / 2)
+        val x = r.add(i.multiply(domainParams.n))
+        val prime = curveParams.curve.field.characteristic
+        if (x >= prime) return null
+        val compressed = ByteArray(33)
+        compressed[0] = if (recId % 2 == 1) 0x03 else 0x02
+        val xBytes = encodeUint256(x)
+        System.arraycopy(xBytes, 0, compressed, 1, 32)
+        val rPoint = try {
+            curveParams.curve.decodePoint(compressed)
+        } catch (_: Exception) {
+            return null
+        }
+        if (!rPoint.multiply(domainParams.n).isInfinity) return null
+        val e = BigInteger(1, hash32)
+        val eInv = BigInteger.ZERO.subtract(e).mod(domainParams.n)
+        val rInv = r.modInverse(domainParams.n)
+        val srInv = rInv.multiply(s).mod(domainParams.n)
+        val eInvrInv = rInv.multiply(eInv).mod(domainParams.n)
+        val q = ECAlgorithms.sumOfTwoMultiplies(domainParams.g, eInvrInv, rPoint, srInv).normalize()
+        val pubBytes = q.getEncoded(false)
+        return toHex(keccak256(pubBytes.copyOfRange(1, 65)).copyOfRange(12, 32))
+    }
+
+    /**
+     * Decodes 194-byte Coinbase VerifyingPaymaster v0.6 paymasterAndData (Appendix A).
+     */
+    fun decodePaymasterAndData(paymasterAndDataHex: String, nowSec: Long = System.currentTimeMillis() / 1000L): DecodedPaymasterData? {
+        val bytes = hexToBytes(paymasterAndDataHex)
+        if (bytes.size < 32) return null
+        val pmAddr = toHex(bytes.copyOfRange(0, 20))
+        val validUntil = readUint48(bytes, 20)
+        val validAfter = readUint48(bytes, 26)
+        val sponsorUuid = if (bytes.size >= 48) toHex(bytes.copyOfRange(32, 48)) else "0x"
+        val isExpected = pmAddr.equals(ChainConstants.EXPECTED_PAYMASTER_ADDRESS, ignoreCase = true)
+        val windowOk = bytes.size == 194 && validUntil >= nowSec + 15L && validAfter <= nowSec + 5L
+        return DecodedPaymasterData(
+            paymasterAddress = pmAddr,
+            validUntilSec = validUntil,
+            validAfterSec = validAfter,
+            sponsorUuidHex = sponsorUuid,
+            byteLength = bytes.size,
+            isExpectedAddress = isExpected,
+            isWindowValid = windowOk
+        )
+    }
+
+    private fun readUint48(bytes: ByteArray, offset: Int): Long {
+        val buf = ByteBuffer.allocate(8)
+        buf.put(0.toByte())
+        buf.put(0.toByte())
+        buf.put(bytes, offset, 6)
+        buf.flip()
+        return buf.long
+    }
+}
