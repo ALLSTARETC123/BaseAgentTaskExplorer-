@@ -64,7 +64,7 @@ fun LedgerScreen(
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
             Text("Ledger & Gas", style = MaterialTheme.typography.headlineLarge)
             Text(
-                "Base USDC payouts, purpose-tagged spend & sponsored UserOps",
+                "Base USDC, ETH/multi-token & verified API payouts, purpose-tagged spend & gas",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -115,7 +115,7 @@ fun LedgerScreen(
                             EmptyStateBlock(
                                 icon = Icons.Filled.ReceiptLong,
                                 title = "No payments recorded yet",
-                                subtitle = "Balance starts at $0.00 USDC. Settled payouts only enter the ledger after Base USDC Transfer log verification."
+                                subtitle = "Balance starts at $0.00. Settled payouts only enter the ledger after live Base Transfer log or verified marketplace payout receipt."
                             )
                         }
                     } else {
@@ -200,9 +200,20 @@ fun LedgerScreen(
                 }
                 else -> {
                     item {
+                        val isDirectMode = state.settings.fundingMode != "paymaster_sponsored" || state.settings.smartAccountEntryPoint == "Direct EOA"
+                        val boundEoa = state.identities.firstOrNull { it.source == "basedagents" && it.walletBindStatus == "bound" }
+                            ?.walletAddress
+                            ?.let { ChainConstants.sanitizeEthAddress(it) }
+                            ?.takeIf { ChainConstants.isValidEthAddress(it) }
+                        val directWallet = boundEoa ?: state.signerWalletAddress.ifBlank { state.settings.smartAccountOwnerAddress }
                         ObsidianCard {
-                            KeyValueRow("Unswept earned", "${formatUsd(state.unsweptEarnedUsd)} USDC")
-                            KeyValueRow("Destination", ChainConstants.shortAddress(state.settings.sweepDestination.ifBlank { "unset" }))
+                            KeyValueRow("Unswept Base USDC", "${formatUsd(state.unsweptEarnedUsd)} USDC")
+                            KeyValueRow("Base USDC reserve", "${formatUsd(state.baseUsdcReserveUsd)} USDC (sweeps Base-settled USDC only)")
+                            KeyValueRow(
+                                "Receiving wallet",
+                                if (isDirectMode) "${ChainConstants.shortAddress(directWallet)} (Direct EOA — no CDP sweep needed)"
+                                else ChainConstants.shortAddress(state.settings.sweepDestination.ifBlank { "unset" })
+                            )
                             KeyValueRow("Threshold / Interval", "${formatUsd(state.settings.sweepThresholdUsd)} / ${state.settings.sweepIntervalHours}h")
                             Spacer(modifier = Modifier.height(8.dp))
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

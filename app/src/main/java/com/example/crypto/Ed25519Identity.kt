@@ -34,30 +34,109 @@ object Ed25519Identity {
 
     fun parsePrivateKey(rawInput: String): Ed25519PrivateKeyParameters {
         val cleaned = rawInput
-            .replace("-----BEGIN PRIVATE KEY-----", "")
-            .replace("-----END PRIVATE KEY-----", "")
+            .trim()
+            .trim('"', '\'')
+            .replace("\\r", "")
+            .replace("\\n", "")
+            .replace(Regex("-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"), "")
+            .replace(Regex("-----END [A-Z0-9 ]*PRIVATE KEY-----"), "")
             .replace("\\s".toRegex(), "")
 
-        // 1. Try 64-char hex raw seed
+        if (cleaned.isEmpty()) {
+            throw IllegalArgumentException("BASEDAGENTS_ED25519_KEY is empty — tap New Ed25519 Key.")
+        }
+
+        // 1. Try 64-char hex raw seed (or 128-char hex seed+pubkey)
         if (Regex("^(0x)?[a-fA-F0-9]{64}$").matches(cleaned)) {
             return Ed25519PrivateKeyParameters(EthCrypto.hexToBytes(cleaned), 0)
         }
-        // 2. Decode Base64
-        val bytes = Base64.decode(cleaned)
+        if (Regex("^(0x)?[a-fA-F0-9]{128}$").matches(cleaned)) {
+            val full = EthCrypto.hexToBytes(cleaned)
+            return Ed25519PrivateKeyParameters(full.copyOfRange(0, 32), 0)
+        }
+
+        // 2. If input has Base64-only characters (=, +, /, -, _, 0, O, I, l), decode as Base64 first.
+        //    Otherwise try Base58 first so a 43-char Base58 seed never silently decodes as 32-byte Base64.
+        val hasBase64OnlyChar = cleaned.any { it in "=+/-_0OIl" }
+        if (!hasBase64OnlyChar) {
+            val b58Bytes = runCatching { decodeBase58(cleaned) }.getOrNull()
+            val parsedFromB58 = b58Bytes?.let { toEd25519ParamsOrNull(it) }
+            if (parsedFromB58 != null) return parsedFromB58
+        }
+
+        val b64Attempt = runCatching {
+            val normalizedB64 = cleaned
+                .replace('-', '+')
+                .replace('_', '/')
+                .let { s ->
+                    val rem = s.length % 4
+                    if (rem == 0) s else s + "=".repeat(4 - rem)
+                }
+            Base64.decode(normalizedB64)
+        }
+        val b64Bytes = b64Attempt.getOrNull()
+        val parsedFromB64 = b64Bytes?.let { toEd25519ParamsOrNull(it) }
+        if (parsedFromB64 != null) return parsedFromB64
+
+        // 3. Fallback: try Base58 (common for Ed25519 secret keys)
+        val b58Bytes = runCatching { decodeBase58(cleaned) }.getOrNull()
+        val parsedFromB58 = b58Bytes?.let { toEd25519ParamsOrNull(it) }
+        if (parsedFromB58 != null) return parsedFromB58
+
+        val reason = b64Attempt.exceptionOrNull()?.message
+            ?: "unsupported decoded length (${b64Bytes?.size ?: b58Bytes?.size ?: 0} bytes)"
+        throw IllegalArgumentException(
+            "Invalid BASEDAGENTS_ED25519_KEY format ($reason). Tap New Ed25519 Key to regenerate cleanly."
+        )
+    }
+
+    private fun toEd25519ParamsOrNull(bytes: ByteArray): Ed25519PrivateKeyParameters? {
         return when {
             bytes.size == 32 -> Ed25519PrivateKeyParameters(bytes, 0)
+            bytes.size == 64 -> Ed25519PrivateKeyParameters(bytes.copyOfRange(0, 32), 0)
             bytes.size >= 48 -> {
-                val pki = PrivateKeyInfo.getInstance(bytes)
-                val octets = pki.parsePrivateKey() as org.bouncycastle.asn1.ASN1OctetString
-                val seed = octets.octets
-                if (seed.size == 32) {
-                    Ed25519PrivateKeyParameters(seed, 0)
-                } else {
-                    Ed25519PrivateKeyParameters(bytes.copyOfRange(bytes.size - 32, bytes.size), 0)
+                try {
+                    val pki = PrivateKeyInfo.getInstance(bytes)
+                    val octets = pki.parsePrivateKey() as org.bouncycastle.asn1.ASN1OctetString
+                    val seed = octets.octets
+                    if (seed.size == 32) {
+                        Ed25519PrivateKeyParameters(seed, 0)
+                    } else {
+                        Ed25519PrivateKeyParameters(bytes.copyOfRange(bytes.size - 32, bytes.size), 0)
+                    }
+                } catch (_: Exception) {
+                    null
                 }
             }
-            else -> throw IllegalArgumentException("Unsupported Ed25519 key length: ${bytes.size} bytes (expected 32-byte seed or PKCS#8 base64)")
+            else -> null
         }
+    }
+
+    private fun decodeBase58(input: String): ByteArray {
+        if (input.isEmpty()) return ByteArray(0)
+        val input58 = ByteArray(input.length)
+        for (i in input.indices) {
+            val digit = BASE58_ALPHABET.indexOf(input[i])
+            if (digit < 0) throw IllegalArgumentException("Invalid Base58 character '${input[i]}'")
+            input58[i] = digit.toByte()
+        }
+        var zeros = 0
+        while (zeros < input58.size && input58[zeros].toInt() == 0) zeros++
+        val decoded = ByteArray(input.length)
+        var outputStart = decoded.size
+        var inputStart = zeros
+        while (inputStart < input58.size) {
+            var remainder = 0
+            for (i in inputStart until input58.size) {
+                val temp = remainder * 58 + (input58[i].toInt() and 0xFF)
+                input58[i] = (temp / 256).toByte()
+                remainder = temp % 256
+            }
+            decoded[--outputStart] = remainder.toByte()
+            if (input58[inputStart].toInt() == 0) inputStart++
+        }
+        while (outputStart < decoded.size && decoded[outputStart].toInt() == 0) outputStart++
+        return decoded.copyOfRange(outputStart - zeros, decoded.size)
     }
 
     fun deriveIdentity(rawPrivateKey: String): Ed25519AgentIdentity {

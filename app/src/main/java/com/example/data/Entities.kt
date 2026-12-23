@@ -2,6 +2,7 @@ package com.example.data
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import com.example.core.ChainConstants
 
 object TaskState {
     const val DISCOVERED = "discovered"
@@ -272,14 +273,14 @@ data class ActivityLogEntity(
 @Entity(tableName = "settings")
 data class SettingsEntity(
     @PrimaryKey val id: Int = 1,
-    val mode: String = AgentMode.ACTIVE_SCAN,
+    val mode: String = AgentMode.WORKING,
     val shadowMode: Boolean = false,
     val killSwitch: Boolean = false,
     val highThresholdUsd: Double = 2.0,
     val minMarginPct: Double = 10.0,
     val bootstrapTargetUsd: Double = 2.0,
     val llmFreeTierOnly: Boolean = true,
-    val maxLlmCallsPerHour: Int = 12,
+    val maxLlmCallsPerHour: Int = ChainConstants.DEFAULT_MAX_LLM_CALLS_PER_HOUR,
     val thompsonAlphaPrior: Double = 1.5,
     val thompsonBetaPrior: Double = 1.0,
     val minClaimSurvivalProb: Double = 0.55,
@@ -317,7 +318,7 @@ data class SettingsEntity(
     val onchainSendsUnlocked: Boolean = false,
     val onchainBalanceUsdc: Double = 0.0,
     val lastBalanceCheckAt: Long? = null,
-    val fundingMode: String = "paymaster_sponsored", // paymaster_sponsored or system_wallet_self_funded
+    val fundingMode: String = "direct_eoa_signer", // direct_eoa_signer, paymaster_sponsored, or system_wallet_self_funded
     val systemWalletAddress: String = "",
     val systemWalletEthBalance: Double = 0.0,
     val smartAccountAddress: String = "",

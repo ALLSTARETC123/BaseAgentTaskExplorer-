@@ -27,7 +27,7 @@
         },
         "fundingMode": {
           "type": "string",
-          "enum": ["paymaster_sponsored", "system_wallet_self_funded"],
+          "enum": ["direct_eoa_signer", "paymaster_sponsored", "system_wallet_self_funded"],
           "description": "Gas funding mode selected by the user."
         },
         "baseRpcUrl": {

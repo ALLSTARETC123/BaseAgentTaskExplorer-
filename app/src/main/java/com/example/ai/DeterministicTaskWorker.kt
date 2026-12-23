@@ -40,7 +40,7 @@ class DeterministicTaskWorker {
         }
         val deduped = normalized.distinct()
         val dupCount = normalized.size - deduped.size
-        val sampleDiff = if (dupCount > 0) {
+        val changeSummary = if (dupCount > 0) {
             "Removed $dupCount exact/whitespace-normalized duplicate row(s)."
         } else {
             "All rows were unique after trimming and whitespace normalization."
@@ -52,7 +52,7 @@ class DeterministicTaskWorker {
             appendLine("- Input rows: ${rawRows.size}")
             appendLine("- Duplicates removed: $dupCount")
             appendLine("- Output rows: ${deduped.size}")
-            appendLine("- Note: $sampleDiff")
+            appendLine("- Note: $changeSummary")
             appendLine()
             appendLine("### Cleaned CSV")
             appendLine("```csv")

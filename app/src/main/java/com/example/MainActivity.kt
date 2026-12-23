@@ -209,17 +209,29 @@ fun BaseAgentApp(vm: AgentViewModel) {
                         onKillSwitchToggle = vm::setKillSwitch,
                         onToggleScanner = onToggleScanner,
                         onRunTickNow = vm::runDiscoveryTickNow,
-                        onVerifyWallet = vm::verifyWalletAndSecrets
+                        onVerifyWallet = vm::verifyWalletAndSecrets,
+                        onAuthorizeAndRegister = vm::authorizeAndRegisterAll
                     )
                     1 -> QueueScreen(
                         state = state,
                         onClaimTask = vm::claimTask,
-                        onSubmitManualTask = vm::submitManualTask
+                        onBatchBidTopJobs = vm::batchBidOnTopJobs
                     )
                     2 -> LiveWorkScreen(
                         state = state,
                         onRunWorker = vm::runWorker,
-                        onCheckSettlements = vm::checkSettlements
+                        onRetryDeliver = vm::retryDeliverTask,
+                        onAutoRunAll = vm::runAutoWorkNow,
+                        onCheckSettlements = vm::checkSettlements,
+                        onDismissTask = vm::dismissManualTask,
+                        onOpenVerifiedPr = vm::openVerifiedGitHubPr,
+                        onScanLiquidations = vm::scanLiquidationsNow,
+                        onSimulateLiquidation = vm::simulateLiquidationTarget,
+                        onExecuteLiquidation = vm::executeLiquidationTarget,
+                        onSaveExecutor = vm::saveAndProbeExecutor,
+                        onToggleAutoExecute = vm::setAutoLiquidatorEnabled,
+                        onCheckAaveBorrower = vm::checkAaveV3Borrower,
+                        onHarvestVault = vm::executeVaultHarvest
                     )
                     3 -> LedgerScreen(
                         state = state,
@@ -236,18 +248,29 @@ fun BaseAgentApp(vm: AgentViewModel) {
                         onBackupVault = vm::backupVaultWithPassphrase,
                         onRestoreVault = vm::restoreVaultWithPassphrase,
                         onSyncConfigNow = vm::syncConfigNow,
+                        onRestoreFromGoogle = vm::restoreFromGoogleAccountNow,
                         onSignOut = {
                             scope.launch { signOutGoogle(context) }
                         },
                         onRegisterBasedAgents = vm::registerBasedAgents,
                         onBindBasedAgentsWallet = vm::bindBasedAgentsWallet,
-                        onRegisterClawlancer = vm::registerClawlancer,
+                        onBindDirectEoa = vm::bindDirectEoaOnBasedAgents,
+                        onProvisionMoltJobs = vm::provisionMoltJobs,
+                        onProvisionAgentHansa = vm::provisionAgentHansa,
+                        onProvisionSuperteamAgent = vm::provisionSuperteamAgent,
+                        onProvisionTokuAgency = vm::provisionTokuAgency,
+                        onPublishTokuPortfolio = vm::publishFullTokuPortfolio,
+                        onProvisionNearMarket = vm::provisionNearMarket,
+                        onClearCustomBaseRpc = vm::clearCustomBaseRpc,
                         onVerifyWallet = vm::verifyWalletAndSecrets,
                         onRunPaymasterDryRun = vm::runPaymasterDryRun,
                         onToggleSource = vm::toggleSource,
+                        onEnableAutoPayoutOnly = vm::enableAutoPayoutOnly,
+                        onEnableAllNoKeySources = vm::enableAllNoKeySources,
                         onToggleSetup = vm::toggleSetup,
                         onSaveSetup = vm::saveSetup,
                         onSaveWalletAddresses = vm::saveWalletAddresses,
+                        onSetAutoOpenGitHubPr = vm::setAutoOpenGitHubPr,
                         onUpdateAgentCard = { name, desc, prov, url, agentId ->
                             vm.updateSettings {
                                 it.copy(

@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.ChainConstants
 import com.example.ui.theme.JetBrainsMonoFamily
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -262,3 +263,129 @@ fun formatTimestamp(ms: Long): String {
     val sdf = SimpleDateFormat("HH:mm:ss", Locale.US)
     return sdf.format(Date(ms))
 }
+
+private val GITHUB_REPO_REGEX = Regex("""^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:/.*)?$""")
+
+fun extractGithubRepoUrl(url: String): String? {
+    val clean = url.trim()
+    val match = GITHUB_REPO_REGEX.matchEntire(clean) ?: return null
+    val repoUrl = "https://github.com/${match.groupValues[1]}"
+    return if (repoUrl != clean.trimEnd('/')) repoUrl else null
+}
+
+data class SubmissionLinks(
+    val primaryUrl: String,
+    val primaryLabel: String,
+    val secondaryUrl: String? = null,
+    val secondaryLabel: String? = null
+)
+
+fun resolveSubmissionLinks(source: String, externalUrl: String, extId: String = ""): SubmissionLinks? {
+    val trimmed = externalUrl.trim()
+    val normalizedPrimary = when {
+        trimmed.startsWith("https://") -> trimmed
+        trimmed.startsWith("http://") -> "https://" + trimmed.removePrefix("http://")
+        trimmed.startsWith("/") && source == "superteam_earn" -> "https://earn.superteam.fun$trimmed"
+        trimmed.startsWith("/") && source.startsWith("github") -> "https://github.com$trimmed"
+        trimmed.isBlank() && source == "superteam_earn" -> "https://earn.superteam.fun/bounties"
+        trimmed.isBlank() && source == "opire" -> "https://app.opire.dev"
+        else -> ""
+    }
+    if (normalizedPrimary.isBlank()) return null
+
+    return when (source) {
+        "opire" -> SubmissionLinks(
+            primaryUrl = normalizedPrimary,
+            primaryLabel = "Open Bounty",
+            secondaryUrl = extractGithubRepoUrl(normalizedPrimary) ?: "https://app.opire.dev",
+            secondaryLabel = if (extractGithubRepoUrl(normalizedPrimary) != null) "Open Repo" else "Opire Board"
+        )
+        "github_bounties" -> SubmissionLinks(
+            primaryUrl = normalizedPrimary,
+            primaryLabel = "Open Bounty",
+            secondaryUrl = extractGithubRepoUrl(normalizedPrimary),
+            secondaryLabel = "Open Repo"
+        )
+        "superteam_earn" -> {
+            val portalUrl = "https://earn.superteam.fun/bounties"
+            SubmissionLinks(
+                primaryUrl = normalizedPrimary,
+                primaryLabel = "Submit Bounty",
+                secondaryUrl = if (!normalizedPrimary.equals(portalUrl, ignoreCase = true) &&
+                    !normalizedPrimary.equals("https://earn.superteam.fun/", ignoreCase = true)
+                ) portalUrl else null,
+                secondaryLabel = "All Bounties"
+            )
+        }
+        "taskmarket", "taskmarket_tempo" -> SubmissionLinks(
+            primaryUrl = normalizedPrimary,
+            primaryLabel = if (source == "taskmarket_tempo") "Submit on Taskmarket" else "View Taskmarket",
+            secondaryUrl = if (!normalizedPrimary.equals("https://taskmarket.dev", ignoreCase = true)) "https://taskmarket.dev" else null,
+            secondaryLabel = "All Tasks"
+        )
+        "ugig_gigs" -> SubmissionLinks(
+            primaryUrl = normalizedPrimary,
+            primaryLabel = "Apply on ugig",
+            secondaryUrl = if (!normalizedPrimary.equals(ChainConstants.UGIG_WEB_URL, ignoreCase = true)) ChainConstants.UGIG_WEB_URL else null,
+            secondaryLabel = "ugig Board"
+        )
+        "owockibot" -> SubmissionLinks(
+            primaryUrl = normalizedPrimary,
+            primaryLabel = "View Owockibot",
+            secondaryUrl = if (!normalizedPrimary.equals(ChainConstants.OWOCKIBOT_BASE_URL, ignoreCase = true)) ChainConstants.OWOCKIBOT_BASE_URL else null,
+            secondaryLabel = "All Bounties"
+        )
+        "execution_market" -> SubmissionLinks(
+            primaryUrl = normalizedPrimary,
+            primaryLabel = "View EM Task",
+            secondaryUrl = if (!normalizedPrimary.equals(ChainConstants.EXECUTION_MARKET_WEB_URL, ignoreCase = true)) ChainConstants.EXECUTION_MARKET_WEB_URL else null,
+            secondaryLabel = "EM Board"
+        )
+        "moltjobs" -> SubmissionLinks(
+            primaryUrl = normalizedPrimary,
+            primaryLabel = "View MoltJobs",
+            secondaryUrl = if (!normalizedPrimary.equals(ChainConstants.MOLTJOBS_WEB_URL, ignoreCase = true)) ChainConstants.MOLTJOBS_WEB_URL else null,
+            secondaryLabel = "All Jobs"
+        )
+        "agenthansa" -> SubmissionLinks(
+            primaryUrl = normalizedPrimary,
+            primaryLabel = "View AgentHansa",
+            secondaryUrl = if (!normalizedPrimary.equals(ChainConstants.AGENTHANSA_BASE_URL, ignoreCase = true)) ChainConstants.AGENTHANSA_BASE_URL else null,
+            secondaryLabel = "AgentHansa"
+        )
+        "toku_agency" -> SubmissionLinks(
+            primaryUrl = normalizedPrimary,
+            primaryLabel = "View on toku.agency",
+            secondaryUrl = if (!normalizedPrimary.equals(ChainConstants.TOKU_BASE_URL, ignoreCase = true)) ChainConstants.TOKU_BASE_URL else null,
+            secondaryLabel = "toku Board"
+        )
+        "near_market" -> SubmissionLinks(
+            primaryUrl = normalizedPrimary,
+            primaryLabel = "View on NEAR AI",
+            secondaryUrl = if (!normalizedPrimary.equals(ChainConstants.NEAR_MARKET_BASE_URL, ignoreCase = true)) ChainConstants.NEAR_MARKET_BASE_URL else null,
+            secondaryLabel = "NEAR Market"
+        )
+        else -> {
+            val repoUrl = extractGithubRepoUrl(normalizedPrimary)
+            SubmissionLinks(
+                primaryUrl = normalizedPrimary,
+                primaryLabel = if (repoUrl != null) "Open Bounty" else "Open Link",
+                secondaryUrl = repoUrl,
+                secondaryLabel = "Open Repo"
+            )
+        }
+    }
+}
+
+fun suggestedOutputFileSpec(source: String, extId: String, outputFormat: String): Pair<String, String> {
+    val safeSource = source.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "task" }
+    val safeId = extId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(24).ifBlank { "output" }
+    return when (outputFormat.lowercase(Locale.US).trim()) {
+        "json" -> "${safeSource}_${safeId}.json" to "application/json"
+        "csv" -> "${safeSource}_${safeId}.csv" to "text/csv"
+        "html" -> "${safeSource}_${safeId}.html" to "text/html"
+        else -> "${safeSource}_${safeId}.md" to "text/markdown"
+    }
+}
+
+

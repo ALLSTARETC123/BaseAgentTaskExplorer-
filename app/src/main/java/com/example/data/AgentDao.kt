@@ -23,6 +23,9 @@ interface AgentDao {
     @Query("SELECT * FROM tasks ORDER BY score DESC, discoveredAt DESC")
     fun observeAllTasks(): Flow<List<TaskEntity>>
 
+    @Query("SELECT * FROM tasks ORDER BY score DESC, discoveredAt DESC")
+    suspend fun getAllTasksList(): List<TaskEntity>
+
     @Query("SELECT * FROM tasks WHERE state IN (:states) ORDER BY score DESC, deadlineAt ASC")
     fun observeTasksByStates(states: List<String>): Flow<List<TaskEntity>>
 
@@ -43,6 +46,72 @@ interface AgentDao {
 
     @Query("SELECT * FROM tasks WHERE state IN ('claimed', 'revision_requested') ORDER BY updatedAt ASC LIMIT 1")
     suspend fun getNextTaskReadyForWorker(): TaskEntity?
+
+    @Query("SELECT * FROM tasks WHERE state IN ('claimed', 'revision_requested') AND retryCount < 3 AND source IN ('basedagents', 'taskmarket', 'owockibot', 'execution_market', 'moltjobs', 'near_market', 'toku_agency', 'agenthansa') AND (validationSummary IS NULL OR validationSummary NOT LIKE 'AWAIT_ASSIGNMENT:%') ORDER BY feeAmountUsd DESC, updatedAt ASC LIMIT 1")
+    suspend fun getNextAutoSettleTaskReadyForWorker(): TaskEntity?
+
+    @Query("SELECT * FROM tasks WHERE state IN ('claimed', 'revision_requested') AND retryCount < 3 AND source IN ('basedagents', 'taskmarket', 'owockibot', 'execution_market', 'moltjobs', 'near_market', 'toku_agency', 'agenthansa') AND (validationSummary IS NULL OR validationSummary NOT LIKE 'AWAIT_ASSIGNMENT:%') ORDER BY feeAmountUsd DESC, updatedAt ASC LIMIT :limit")
+    suspend fun getAutoSettleTasksReadyForWorker(limit: Int = 5): List<TaskEntity>
+
+    @Query("SELECT * FROM tasks WHERE state = 'claimed' AND retryCount >= 3 AND source IN ('basedagents', 'taskmarket', 'owockibot', 'execution_market', 'moltjobs', 'near_market', 'toku_agency', 'agenthansa')")
+    suspend fun getRetryExhaustedClaimedAutoTasks(): List<TaskEntity>
+
+    @Query("SELECT * FROM tasks WHERE state IN ('claimed', 'revision_requested') AND retryCount < 3 AND source IN ('opire', 'github_bounties') ORDER BY CASE WHEN source = 'opire' THEN 0 ELSE 1 END, feeAmountUsd DESC, updatedAt ASC LIMIT :limit")
+    suspend fun getClaimedGitHubTasksReadyForWorker(limit: Int = 2): List<TaskEntity>
+
+    @Query("SELECT COUNT(*) FROM tasks WHERE source IN ('opire', 'github_bounties') AND state IN ('claimed', 'working', 'validating')")
+    suspend fun countActiveGitHubBountyTasks(): Int
+
+    @Query("SELECT * FROM tasks WHERE state = 'claimed' AND source IN ('basedagents', 'taskmarket', 'owockibot', 'execution_market', 'moltjobs', 'near_market', 'toku_agency', 'agenthansa')")
+    suspend fun getClaimedAutoTasks(): List<TaskEntity>
+
+    @Query("SELECT * FROM tasks WHERE state IN ('claimed', 'queued') AND source IN ('basedagents', 'taskmarket', 'owockibot', 'execution_market', 'moltjobs', 'near_market', 'toku_agency', 'agenthansa')")
+    suspend fun getClaimedOrQueuedAutoTasks(): List<TaskEntity>
+
+    @Query("SELECT * FROM tasks WHERE source IN ('basedagents', 'taskmarket', 'owockibot', 'execution_market', 'moltjobs', 'near_market', 'toku_agency', 'agenthansa') AND state = 'rejected' AND rejectReason LIKE :prefix")
+    suspend fun getRejectedAutoTasksByReasonPrefix(prefix: String): List<TaskEntity>
+
+    @Query("SELECT * FROM tasks WHERE source IN ('basedagents', 'taskmarket', 'owockibot', 'execution_market', 'moltjobs', 'near_market', 'toku_agency', 'agenthansa') AND state = 'rejected'")
+    suspend fun getAllRejectedAutoTasks(): List<TaskEntity>
+
+    @Query("SELECT * FROM tasks WHERE state IN ('claiming', 'working', 'validating') AND source IN ('basedagents', 'taskmarket', 'owockibot', 'execution_market', 'moltjobs', 'near_market', 'toku_agency', 'agenthansa')")
+    suspend fun getStuckInProgressAutoTasks(): List<TaskEntity>
+
+    @Query("SELECT * FROM tasks WHERE state = 'delivering' AND source IN ('basedagents', 'taskmarket', 'owockibot', 'execution_market', 'moltjobs', 'near_market', 'toku_agency', 'agenthansa', 'superteam_earn') AND workOutput IS NOT NULL ORDER BY updatedAt ASC")
+    suspend fun getTasksPendingRedelivery(): List<TaskEntity>
+
+    @Query("DELETE FROM tasks WHERE extId LIKE 'idx_%' AND state IN ('discovered', 'queued', 'rejected')")
+    suspend fun deleteMalformedIndexedTasks()
+
+    @Query("DELETE FROM tasks WHERE source IN ('github_bounties', 'opire') AND state = 'discovered' AND (feeAmountUsd < :minUsd OR feeAmountUsd > :maxUsd)")
+    suspend fun purgeOutOfRangeExternalSignals(minUsd: Double, maxUsd: Double)
+
+    @Query("DELETE FROM tasks WHERE source IN ('github_bounties', 'superteam_earn', 'opire', 'taskmarket_tempo', 'ugig_gigs', 'agenthansa', 'toku_agency', 'near_market', 'protocol_cow_base', 'protocol_base_keepers', 'remoteok', 'github_good_first_ts') AND state = 'discovered'")
+    suspend fun clearDiscoveredExternalSignals()
+
+    @Query("SELECT * FROM tasks WHERE source IN ('github_bounties', 'superteam_earn', 'opire', 'taskmarket_tempo', 'ugig_gigs', 'agenthansa', 'toku_agency', 'near_market', 'protocol_cow_base', 'protocol_base_keepers', 'remoteok', 'github_good_first_ts') AND state = 'discovered'")
+    suspend fun getDiscoveredExternalSignals(): List<TaskEntity>
+
+    @Query("SELECT * FROM tasks WHERE source = :source AND state = 'discovered' ORDER BY feeAmountUsd DESC, discoveredAt DESC")
+    suspend fun getDiscoveredTasksForSource(source: String): List<TaskEntity>
+
+    @Query("DELETE FROM tasks WHERE source IN ('github_bounties', 'superteam_earn', 'opire', 'taskmarket_tempo', 'ugig_gigs', 'agenthansa', 'toku_agency', 'near_market', 'protocol_cow_base', 'protocol_base_keepers', 'remoteok', 'github_good_first_ts') AND state != 'settled'")
+    suspend fun deleteAllUnsettledExternalTasks()
+
+    @Query("DELETE FROM tasks WHERE source = 'protocol_base_keepers' AND state != 'settled'")
+    suspend fun deleteUnsettledKeeperDrafts()
+
+    @Query("SELECT * FROM tasks WHERE source IN ('basedagents', 'taskmarket', 'owockibot', 'execution_market', 'moltjobs', 'near_market', 'toku_agency', 'agenthansa') AND state = 'delivered'")
+    suspend fun getDeliveredAutoTasks(): List<TaskEntity>
+
+    @Query("SELECT * FROM tasks WHERE source IN ('basedagents', 'taskmarket', 'owockibot', 'execution_market', 'moltjobs', 'near_market', 'toku_agency', 'agenthansa') AND state = 'rejected' AND rejectReason = 'heavy_multi_day_spec'")
+    suspend fun getStaleHeavyRejectedAutoTasks(): List<TaskEntity>
+
+    @Query("DELETE FROM tasks WHERE source = 'local_manual'")
+    suspend fun deleteLocalTestTasks()
+
+    @Query("DELETE FROM tasks WHERE id = :id")
+    suspend fun deleteTaskById(id: String)
 
     @Query("SELECT * FROM tasks WHERE state IN ('delivered', 'accepted', 'accepted_unpaid')")
     suspend fun getDeliveredOrUnpaidTasks(): List<TaskEntity>
@@ -102,8 +171,23 @@ interface AgentDao {
     @Query("SELECT COALESCE(SUM(amountUsd), 0.0) FROM payments WHERE purpose = 'sweep' AND status = 'settled'")
     suspend fun getTotalSweptUsd(): Double
 
+    @Query("SELECT COALESCE(SUM(amountUsd), 0.0) FROM payments WHERE direction = 'in' AND status = 'settled' AND UPPER(token) = 'USDC' AND LOWER(network) IN ('base', 'eip155:8453', 'base-mainnet', '8453')")
+    suspend fun getBaseUsdcIncomingSettledUsd(): Double
+
+    @Query("SELECT COALESCE(SUM(amountUsd), 0.0) FROM payments WHERE direction = 'out' AND status IN ('settled', 'pending') AND purpose != 'sweep' AND UPPER(token) = 'USDC' AND LOWER(network) IN ('base', 'eip155:8453', 'base-mainnet', '8453')")
+    suspend fun getBaseUsdcOutgoingSpentUsd(): Double
+
+    @Query("SELECT COALESCE(SUM(amountUsd), 0.0) FROM payments WHERE purpose = 'sweep' AND status = 'settled' AND UPPER(token) = 'USDC'")
+    suspend fun getBaseUsdcSweptUsd(): Double
+
     @Query("SELECT COALESCE(SUM(amountUsd), 0.0) FROM payments WHERE direction = 'in' AND status = 'settled' AND createdAt >= :sinceMs")
     suspend fun getIncomingSettledSince(sinceMs: Long): Double
+
+    @Query("SELECT * FROM payments WHERE taskId = :taskId LIMIT 1")
+    suspend fun getPaymentByTaskId(taskId: String): PaymentEntity?
+
+    @Query("SELECT * FROM payments ORDER BY createdAt DESC")
+    suspend fun getAllPaymentsList(): List<PaymentEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertPayment(payment: PaymentEntity)
@@ -182,6 +266,15 @@ interface AgentDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSource(source: SourceConfigEntity)
+
+    @Query("DELETE FROM source_configs WHERE id IN ('clawlancer', 'bountybook', 'remoteok', 'github_good_first_ts')")
+    suspend fun deleteRemovedSources()
+
+    @Query("DELETE FROM tasks WHERE source IN ('clawlancer', 'bountybook', 'remoteok', 'github_good_first_ts')")
+    suspend fun deleteRemovedSourceTasks()
+
+    @Query("DELETE FROM identities WHERE source IN ('clawlancer', 'bountybook', 'remoteok', 'github_good_first_ts')")
+    suspend fun deleteRemovedIdentities()
 
     // Activity Log (last 50 on Overview)
     @Query("SELECT * FROM activity_log ORDER BY time DESC, id DESC LIMIT 50")

@@ -71,14 +71,60 @@ fun OverviewScreen(
     onKillSwitchToggle: (Boolean) -> Unit,
     onToggleScanner: () -> Unit,
     onRunTickNow: () -> Unit,
-    onVerifyWallet: () -> Unit
+    onVerifyWallet: () -> Unit,
+    onAuthorizeAndRegister: () -> Unit
 ) {
     val s = state.settings
-    val inBootstrap = state.earnedReserveUsd < s.bootstrapTargetUsd
-    val bootstrapProgress = (state.earnedReserveUsd / s.bootstrapTargetUsd.coerceAtLeast(1.0)).toFloat().coerceIn(0f, 1f)
     val bondFreeEnabledCount = state.sources.count { it.enabled && it.bondFreeCapable }
     val queuedCount = state.tasks.count { it.state == TaskState.QUEUED }
-    val activeCount = state.tasks.count { it.state in listOf(TaskState.CLAIMED, TaskState.WORKING, TaskState.VALIDATING, TaskState.REVISION_REQUESTED) }
+    val activeCount = state.tasks.count { it.state in listOf(TaskState.CLAIMED, TaskState.WORKING, TaskState.VALIDATING, TaskState.DELIVERING, TaskState.REVISION_REQUESTED) }
+    val baSource = state.sources.firstOrNull { it.id == "basedagents" }
+    val baIdentity = state.identities.firstOrNull { it.source == "basedagents" }
+    val baBound = baIdentity?.walletBindStatus == "bound" && ChainConstants.isValidEthAddress(baIdentity.walletAddress)
+    val baRegistered = baSource?.identityStatus == "registered" || baBound
+    val ghSource = state.sources.firstOrNull { it.id == "github_bounties" }
+    val ghEnabled = ghSource?.enabled == true
+    val tmSource = state.sources.firstOrNull { it.id == "taskmarket" }
+    val tmEnabled = tmSource?.enabled == true
+    val cleanSmartAccount = ChainConstants.sanitizeEthAddress(state.smartAccountAddress)
+    val cleanSignerWallet = ChainConstants.sanitizeEthAddress(state.signerWalletAddress)
+    val effectivePayout = baIdentity?.walletAddress?.takeIf { baBound && ChainConstants.isValidEthAddress(it) }
+        ?: cleanSignerWallet.takeIf { ChainConstants.isValidEthAddress(it) }
+        ?: cleanSmartAccount
+    val payoutValid = ChainConstants.isValidEthAddress(effectivePayout)
+    val owockiEnabled = state.sources.firstOrNull { it.id == "owockibot" }?.enabled == true
+    val emEnabled = state.sources.firstOrNull { it.id == "execution_market" }?.enabled == true
+    val mjEnabled = state.sources.firstOrNull { it.id == "moltjobs" }?.enabled == true
+    val mjReady = state.secretStatuses[com.example.core.VaultSecret.MOLTJOBS_API_KEY] == true
+    val nearReady = state.sources.firstOrNull { it.id == "near_market" }?.enabled == true &&
+        state.secretStatuses[com.example.core.VaultSecret.NEAR_MARKET_API_KEY] == true
+    val tokuReady = state.sources.firstOrNull { it.id == "toku_agency" }?.enabled == true &&
+        state.secretStatuses[com.example.core.VaultSecret.TOKU_API_KEY] == true
+    val hansaReady = state.sources.firstOrNull { it.id == "agenthansa" }?.enabled == true &&
+        state.secretStatuses[com.example.core.VaultSecret.AGENTHANSA_API_KEY] == true
+    val cowEnabled = state.sources.firstOrNull { it.id == "protocol_cow_base" }?.enabled == true
+    val keepersEnabled = state.sources.firstOrNull { it.id == "protocol_base_keepers" }?.enabled == true
+    val activeAutoVenues = listOfNotNull(
+        "BasedAgents".takeIf { baRegistered },
+        "Taskmarket".takeIf { tmEnabled && payoutValid },
+        "Owockibot".takeIf { owockiEnabled && payoutValid },
+        "EM".takeIf { emEnabled && payoutValid },
+        "MoltJobs".takeIf { mjEnabled && mjReady },
+        "NEAR AI".takeIf { nearReady },
+        "toku".takeIf { tokuReady },
+        "AgentHansa".takeIf { hansaReady }
+    )
+    val activeProtocolFeeds = listOfNotNull(
+        "CoW Auctions".takeIf { cowEnabled },
+        "Base Keepers".takeIf { keepersEnabled },
+        "GitHub/Opire ($20–$2500)".takeIf { ghEnabled }
+    )
+    val autoSettleReady = activeAutoVenues.isNotEmpty()
+    val fullAutoBound = baRegistered && payoutValid
+    val isDirectEoaMode = s.fundingMode != "paymaster_sponsored" ||
+        s.smartAccountEntryPoint == "Direct EOA" ||
+        (cleanSignerWallet.isNotBlank() && cleanSmartAccount.isBlank()) ||
+        (baBound && !effectivePayout.equals(cleanSmartAccount, ignoreCase = true))
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -99,7 +145,7 @@ fun OverviewScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "Zero-capital autonomous task node",
+                        text = "Zero-capital autonomous task & protocol node",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -161,44 +207,46 @@ fun OverviewScreen(
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                             StatusPill(
-                                label = if (inBootstrap) "BOOTSTRAP • $0 UPFRONT" else "FUNDED RESERVE",
-                                color = if (inBootstrap) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary,
-                                containerColor = if (inBootstrap) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.secondaryContainer
+                                label = if (autoSettleReady) "AUTO-SETTLE READY" else "SETUP NEEDED",
+                                color = if (autoSettleReady) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary,
+                                containerColor = if (autoSettleReady) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.tertiaryContainer
                             )
                         }
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "${formatUsd(state.earnedReserveUsd)} USDC",
+                            text = formatUsd(state.earnedReserveUsd),
                             style = MaterialTheme.typography.displayLarge.copy(fontFamily = JetBrainsMonoFamily),
                             color = MaterialTheme.colorScheme.onBackground
                         )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "1 USDC bond unlock at ${formatUsd(s.bootstrapTargetUsd)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "${(bootstrapProgress * 100).toInt()}%",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Base wallet: ${formatUsd(s.onchainBalanceUsdc, 4)} USDC • Base ledger: ${formatUsd(state.baseUsdcReserveUsd)} • Payout: ${if (payoutValid) ChainConstants.shortAddress(effectivePayout) else "unset"}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                            color = MaterialTheme.colorScheme.secondary
+                        )
                         Spacer(modifier = Modifier.height(6.dp))
-                        LinearProgressIndicator(
-                            progress = { bootstrapProgress },
+                        Text(
+                            text = "Auto/Bid (${activeAutoVenues.size}): ${activeAutoVenues.joinToString(", ").ifBlank { "setup needed" }} • Feeds: ${activeProtocolFeeds.joinToString(", ").ifBlank { "auto-payout only" }}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = onAuthorizeAndRegister,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(50)),
-                            color = if (inBootstrap) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary,
-                            trackColor = MaterialTheme.colorScheme.outlineVariant
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
+                                .heightIn(min = 48.dp)
+                                .testTag("authorize_register_button")
+                        ) {
+                            Icon(
+                                imageVector = if (fullAutoBound) Icons.Filled.CheckCircle else Icons.Filled.Shield,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (fullAutoBound) "Sync Status & Verify Balance" else "Authorize & Register Agent", maxLines = 1)
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -259,8 +307,8 @@ fun OverviewScreen(
                 )
                 MetricTile(
                     label = "LLM / hr",
-                    value = "${state.llmCallsLastHour}/${s.maxLlmCallsPerHour}",
-                    accent = if (state.llmCallsLastHour >= s.maxLlmCallsPerHour) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                    value = "${state.llmCallsLastHour}",
+                    accent = MaterialTheme.colorScheme.onSurface,
                     sublabel = "Poll ${state.activePollIntervalSec}s",
                     modifier = Modifier.weight(1f)
                 )
@@ -368,33 +416,48 @@ fun OverviewScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        val walletReady = s.onchainSendsUnlocked || (isDirectEoaMode && (s.smartAccountCheckPassed || baBound || payoutValid))
                         Icon(
-                            imageVector = if (s.onchainSendsUnlocked) Icons.Filled.CheckCircle else Icons.Filled.Shield,
+                            imageVector = if (walletReady) Icons.Filled.CheckCircle else Icons.Filled.Shield,
                             contentDescription = null,
-                            tint = if (s.onchainSendsUnlocked) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary,
+                            tint = if (walletReady) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Smart Account & Paymaster", style = MaterialTheme.typography.titleMedium)
+                        Text(if (isDirectEoaMode) "Signer Payout Wallet (No CDP)" else "Smart Account & Paymaster", style = MaterialTheme.typography.titleMedium)
                     }
                     StatusPill(
-                        label = if (s.onchainSendsUnlocked) "SENDS UNLOCKED" else "OFFCHAIN LIVE",
-                        color = if (s.onchainSendsUnlocked) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary,
-                        containerColor = if (s.onchainSendsUnlocked) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.tertiaryContainer
+                        label = when {
+                            s.onchainSendsUnlocked -> "SENDS UNLOCKED"
+                            isDirectEoaMode && s.smartAccountCheckPassed -> "RECEIVE READY"
+                            isDirectEoaMode && (baBound || payoutValid) -> "EOA READY"
+                            else -> "OFFCHAIN LIVE"
+                        },
+                        color = if (s.onchainSendsUnlocked || (isDirectEoaMode && (s.smartAccountCheckPassed || baBound || payoutValid))) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary,
+                        containerColor = if (s.onchainSendsUnlocked || (isDirectEoaMode && (s.smartAccountCheckPassed || baBound || payoutValid))) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.tertiaryContainer
                     )
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                KeyValueRow("Sender", ChainConstants.shortAddress(state.smartAccountAddress))
-                KeyValueRow("Owner onchain", ChainConstants.shortAddress(s.smartAccountOwnerAddress.ifBlank { "unverified" }))
-                KeyValueRow("Matches existing", if (s.smartAccountMatchesExisting) "yes" else "no", valueColor = if (s.smartAccountMatchesExisting) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary)
-                KeyValueRow("EntryPoint", "v${ChainConstants.ENTRYPOINT_VERSION} (${ChainConstants.shortAddress(ChainConstants.ENTRYPOINT_V06_ADDRESS)})")
+                KeyValueRow(if (isDirectEoaMode) "Signer EOA" else "Sender", ChainConstants.shortAddress(effectivePayout))
+                KeyValueRow("Owner onchain", ChainConstants.shortAddress(if (isDirectEoaMode && s.smartAccountOwnerAddress.isBlank()) effectivePayout else s.smartAccountOwnerAddress.ifBlank { "unverified" }))
+                KeyValueRow("Matches existing", if (s.smartAccountMatchesExisting || (isDirectEoaMode && (baBound || payoutValid))) "yes" else "no", valueColor = if (s.smartAccountMatchesExisting || (isDirectEoaMode && (baBound || payoutValid))) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary)
+                KeyValueRow("Mode / EntryPoint", if (isDirectEoaMode) "Direct Base EOA (0-bal receive)" else "v${ChainConstants.ENTRYPOINT_VERSION} (${ChainConstants.shortAddress(ChainConstants.ENTRYPOINT_V06_ADDRESS)})")
                 KeyValueRow("Onchain USDC", formatUsd(s.onchainBalanceUsdc, 4))
-                KeyValueRow("MTD Sponsored Gas", "${formatUsd(state.monthSponsoredUsd, 3)} / ${formatUsd(s.sponsorshipCapUsd, 0)}")
-                KeyValueRow("Gas credits left", formatUsd((s.gasCreditUsd - state.monthSponsoredUsd).coerceAtLeast(0.0)))
-                KeyValueRow("Refused UserOps", "${state.refusedOpsCount}", valueColor = if (state.refusedOpsCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                if (isDirectEoaMode) {
+                    KeyValueRow("CDP Paymaster", "Bypassed (not needed)", valueColor = MaterialTheme.colorScheme.secondary)
+                } else {
+                    KeyValueRow("MTD Sponsored Gas", "${formatUsd(state.monthSponsoredUsd, 3)} / ${formatUsd(s.sponsorshipCapUsd, 0)}")
+                    KeyValueRow("Gas credits left", formatUsd((s.gasCreditUsd - state.monthSponsoredUsd).coerceAtLeast(0.0)))
+                    KeyValueRow("Refused UserOps", "${state.refusedOpsCount}", valueColor = if (state.refusedOpsCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                }
                 Spacer(modifier = Modifier.height(6.dp))
+                val displayedDetail = when {
+                    isDirectEoaMode && (baBound || payoutValid) && (s.smartAccountCheckDetail.contains("SMART_ACCOUNT_ADDRESS", ignoreCase = true) || s.smartAccountCheckDetail == "Not checked yet") ->
+                        "Signer Base EOA ${ChainConstants.shortAddress(effectivePayout)} ready to receive Base USDC with 0 balance and no CDP Paymaster — tap Verify below for live balance."
+                    else -> s.smartAccountCheckDetail
+                }
                 Text(
-                    text = s.smartAccountCheckDetail,
+                    text = displayedDetail,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -406,7 +469,7 @@ fun OverviewScreen(
                         .heightIn(min = 48.dp)
                         .testTag("verify_wallet_button")
                 ) {
-                    Text("Verify Account & Balance on Base")
+                    Text(if (isDirectEoaMode) "Verify Signer EOA & Balance on Base" else "Verify Account & Balance on Base")
                 }
             }
         }

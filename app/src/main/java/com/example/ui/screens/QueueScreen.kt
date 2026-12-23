@@ -16,20 +16,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.OpenInBrowser
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -53,15 +48,15 @@ import com.example.ui.components.KeyValueRow
 import com.example.ui.components.ObsidianCard
 import com.example.ui.components.StatusPill
 import com.example.ui.components.formatUsd
+import com.example.ui.components.resolveSubmissionLinks
 
 @Composable
 fun QueueScreen(
     state: AgentUiState,
     onClaimTask: (TaskEntity) -> Unit,
-    onSubmitManualTask: (title: String, description: String, acceptance: String, category: String, format: String) -> Unit
+    onBatchBidTopJobs: () -> Unit = {}
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
-    var showAddDialog by remember { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
     val context = LocalContext.current
 
@@ -77,13 +72,30 @@ fun QueueScreen(
         state.tasks.filter { it.state == TaskState.REJECTED }
             .sortedByDescending { it.updatedAt }
     }
+    val activeAutoCount = remember(state.tasks) {
+        state.tasks.count {
+            (it.source in com.example.core.ChainConstants.AUTO_PAYOUT_SOURCES ||
+                it.source in com.example.core.ChainConstants.API_SETTLED_EXTERNAL_SOURCES) &&
+                it.state !in setOf(TaskState.DISCOVERED, TaskState.QUEUED, TaskState.REJECTED, TaskState.LOST)
+        }
+    }
+    val biddableCount = remember(state.tasks) {
+        state.tasks.count {
+            it.source in setOf("near_market", "toku_agency", "moltjobs", "agenthansa") &&
+                it.state in setOf(TaskState.DISCOVERED, TaskState.QUEUED) &&
+                "kind:assignment" !in it.tagsCsv.lowercase() &&
+                "kind:assigned" !in it.tagsCsv.lowercase()
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                val hasExternalEnabled = state.sources.any { it.isExternalSignal && it.enabled }
                 Text("Queue & Signals", style = MaterialTheme.typography.headlineLarge)
                 Text(
-                    "Base USDC auto-queue + live external bounty & issue signals",
+                    if (hasExternalEnabled) "Queued: Base auto-payout • Signals: live bids, API quests & protocol feeds"
+                    else "Auto-payout: $0.10–$250 Base tokens (claims, delivers & settles directly)",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -123,6 +135,18 @@ fun QueueScreen(
                         }
                     }
                 }
+                if (selectedTab != 2 && biddableCount > 0) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Button(
+                        onClick = onBatchBidTopJobs,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("batch_bid_button")
+                    ) {
+                        Text("Auto-Bid Top Jobs ($biddableCount available)", maxLines = 1)
+                    }
+                }
             }
 
             val shown = when (selectedTab) {
@@ -140,14 +164,18 @@ fun QueueScreen(
                         EmptyStateBlock(
                             icon = if (selectedTab == 2) Icons.Filled.FilterList else Icons.Filled.Inbox,
                             title = when (selectedTab) {
-                                0 -> "Base USDC queue is empty"
-                                1 -> "No external signals yet"
+                                0 -> "Auto-payout queue is empty"
+                                1 -> "No signals yet"
                                 else -> "No rejected tasks"
                             },
                             subtitle = when (selectedTab) {
-                                0 -> "Tap Poll Now on Overview to check Base USDC boards, or check the Signals tab for live Superteam, GitHub, and RemoteOK listings."
-                                1 -> "Tap Poll Now on Overview to fetch live Superteam Earn bounties, GitHub bounty/TS issues, and RemoteOK roles (no API key required)."
-                                else -> "Filtered tasks (off-network, needs_capital, KYC, negative EV) will appear here with their exact rejection reason."
+                                0 -> if (activeAutoCount > 0) {
+                                    "$activeAutoCount auto/bid task(s) already claimed or bid and tracking in Live! Switch to Passive/Idle to keep polled tasks in Queued."
+                                } else {
+                                    "Tap Poll Now on Overview to fetch $0.10–$250 Base tasks from Taskmarket, BasedAgents, Owockibot, Execution Market & MoltJobs."
+                                }
+                                1 -> "Tap Poll Now on Overview to load NEAR AI Market, toku.agency, AgentHansa, CoW Base auctions, Base Keepers, Opire, GitHub & Tempo OUSD feeds."
+                                else -> "Filtered tasks (off-network, external Docker runtime, >$250 auto-payout cap, negative EV) appear here with their exact rejection reason."
                             }
                         )
                     }
@@ -173,11 +201,13 @@ fun QueueScreen(
                                         color = if (task.isDeterministic) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary,
                                         containerColor = if (task.isDeterministic) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.tertiaryContainer
                                     )
+                                    val tokenLabel = task.feeToken.ifBlank { "USDC" }
                                     val rewardLabel = when {
-                                        task.feeAmountUsd > 0 && selectedTab == 1 -> "${formatUsd(task.feeAmountUsd, 0)} ${task.feeToken}"
-                                        task.feeAmountUsd > 0 -> "${formatUsd(task.feeAmountUsd)} USDC"
+                                        task.feeAmountUsd > 0 && selectedTab == 1 -> "${formatUsd(task.feeAmountUsd, if (task.feeAmountUsd < 10.0) 2 else 0)} $tokenLabel"
+                                        task.feeAmountUsd > 0 -> "${formatUsd(task.feeAmountUsd)} $tokenLabel"
+                                        task.source in com.example.core.ChainConstants.PROTOCOL_DEMAND_SOURCES -> "PROTOCOL"
                                         selectedTab == 1 -> "EXTERNAL"
-                                        else -> "TEST / $0.00"
+                                        else -> "$0.00 $tokenLabel"
                                     }
                                     StatusPill(
                                         label = rewardLabel,
@@ -208,7 +238,12 @@ fun QueueScreen(
                                 KeyValueRow("EV / Score", "${formatUsd(task.evUsd, 3)}  •  ${String.format("%.2f", task.score)}/hr")
                                 KeyValueRow("Network / Bond", "${task.feeNetwork}  •  bond ${formatUsd(task.bondUsd)}")
                             } else {
-                                KeyValueRow("Settlement", "${task.feeNetwork} (manual submit)")
+                                val settlementDesc = when (task.source) {
+                                    in com.example.core.ChainConstants.API_SETTLED_EXTERNAL_SOURCES -> "${task.feeNetwork} (auto-bid & API settle)"
+                                    in com.example.core.ChainConstants.PROTOCOL_DEMAND_SOURCES -> "${task.feeNetwork} (protocol auction/keeper)"
+                                    else -> "${task.feeNetwork} (manual submit)"
+                                }
+                                KeyValueRow("Settlement", settlementDesc)
                                 if (task.tagsCsv.isNotBlank()) {
                                     KeyValueRow("Tags", task.tagsCsv.take(40))
                                 }
@@ -221,12 +256,13 @@ fun QueueScreen(
                                     containerColor = MaterialTheme.colorScheme.errorContainer
                                 )
                             } else if (selectedTab == 1) {
+                                val submissionLinks = resolveSubmissionLinks(task.source, task.externalUrl, task.extId)
                                 Spacer(modifier = Modifier.height(8.dp))
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (task.externalUrl.startsWith("https://")) {
+                                if (submissionLinks != null) {
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         OutlinedButton(
                                             onClick = {
-                                                runCatching { uriHandler.openUri(task.externalUrl) }
+                                                runCatching { uriHandler.openUri(submissionLinks.primaryUrl) }
                                                     .onFailure {
                                                         Toast.makeText(
                                                             context,
@@ -239,18 +275,51 @@ fun QueueScreen(
                                         ) {
                                             Icon(Icons.Filled.OpenInBrowser, contentDescription = null)
                                             Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Open", maxLines = 1)
+                                            Text(submissionLinks.primaryLabel, maxLines = 1)
+                                        }
+                                        val secUrl = submissionLinks.secondaryUrl
+                                        val secLabel = submissionLinks.secondaryLabel
+                                        if (secUrl != null && secLabel != null) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    runCatching { uriHandler.openUri(secUrl) }
+                                                        .onFailure {
+                                                            Toast.makeText(
+                                                                context,
+                                                                "Couldn't open link: ${it.message ?: "no browser available"}",
+                                                                Toast.LENGTH_SHORT
+                                                            ).show()
+                                                        }
+                                                },
+                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("open_repo_${task.extId}")
+                                            ) {
+                                                Icon(Icons.Filled.OpenInBrowser, contentDescription = null)
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(secLabel, maxLines = 1)
+                                            }
                                         }
                                     }
-                                    Button(
-                                        onClick = { onClaimTask(task) },
-                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("draft_signal_${task.extId}")
-                                    ) {
-                                        Text("Stage Draft", maxLines = 1)
-                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                }
+                                val signalActionLabel = when (task.source) {
+                                    "near_market", "toku_agency" -> "Place Credentialed Bid"
+                                    "agenthansa" -> "Stage for Auto-Run"
+                                    in com.example.core.ChainConstants.PROTOCOL_DEMAND_SOURCES -> "Stage Protocol Work"
+                                    else -> "Stage Draft in Live"
+                                }
+                                Button(
+                                    onClick = { onClaimTask(task) },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("draft_signal_${task.extId}")
+                                ) {
+                                    Text(signalActionLabel, maxLines = 1)
                                 }
                             } else {
                                 Spacer(modifier = Modifier.height(8.dp))
+                                val claimLabel = if (task.source == "moltjobs" && "bid" in task.tagsCsv.lowercase()) {
+                                    "Place Credentialed Bid"
+                                } else {
+                                    "Claim Task"
+                                }
                                 Button(
                                     onClick = { onClaimTask(task) },
                                     modifier = Modifier
@@ -258,7 +327,7 @@ fun QueueScreen(
                                         .heightIn(min = 48.dp)
                                         .testTag("claim_task_${task.extId}")
                                 ) {
-                                    Text("Claim Task")
+                                    Text(claimLabel)
                                 }
                             }
                         }
@@ -266,105 +335,5 @@ fun QueueScreen(
                 }
             }
         }
-
-        FloatingActionButton(
-            onClick = { showAddDialog = true },
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(16.dp)
-                .testTag("add_local_task_fab"),
-            containerColor = MaterialTheme.colorScheme.primary
-        ) {
-            Icon(Icons.Filled.Add, contentDescription = "Add local test task")
-        }
     }
-
-    if (showAddDialog) {
-        AddManualTaskDialog(
-            onDismiss = { showAddDialog = false },
-            onSubmit = { t, d, a, c, f ->
-                onSubmitManualTask(t, d, a, c, f)
-                showAddDialog = false
-            }
-        )
-    }
-}
-
-@Composable
-private fun AddManualTaskDialog(
-    onDismiss: () -> Unit,
-    onSubmit: (String, String, String, String, String) -> Unit
-) {
-    var title by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
-    var acceptance by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf("research") }
-    var format by remember { mutableStateOf("markdown") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Run Local Task Through Curation") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "Tagged local_manual ($0.00 fee — never counts as fake revenue).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("Title") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("manual_task_title_input")
-                )
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { description = it },
-                    label = { Text("Task brief / input") },
-                    minLines = 3,
-                    maxLines = 5,
-                    modifier = Modifier.fillMaxWidth().testTag("manual_task_desc_input")
-                )
-                OutlinedTextField(
-                    value = acceptance,
-                    onValueChange = { acceptance = it },
-                    label = { Text("Acceptance criteria") },
-                    minLines = 2,
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = category,
-                        onValueChange = { category = it },
-                        label = { Text("Category") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = format,
-                        onValueChange = { format = it },
-                        label = { Text("Format") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSubmit(title, description, acceptance, category, format) },
-                enabled = title.isNotBlank() && description.isNotBlank(),
-                modifier = Modifier.heightIn(min = 48.dp).testTag("submit_manual_task_button")
-            ) {
-                Text("Curate & Queue")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancel")
-            }
-        }
-    )
 }

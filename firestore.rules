@@ -74,7 +74,7 @@ service cloud.firestore {
       return data.keys().hasAll(requiredKeys) &&
         data.keys().hasOnly(allowedKeys) &&
         data.userId == userId &&
-        data.fundingMode in ['paymaster_sponsored', 'system_wallet_self_funded'] &&
+        data.fundingMode in ['direct_eoa_signer', 'paymaster_sponsored', 'system_wallet_self_funded'] &&
         data.agentName is string && data.agentName.size() >= 1 && data.agentName.size() <= 120 &&
         data.mode in ['idle', 'passive', 'active_scan', 'working'] &&
         data.shadowMode is bool &&

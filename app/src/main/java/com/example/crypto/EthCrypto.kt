@@ -52,6 +52,13 @@ data class UserOpV06(
     val signature: String = ChainConstants.STUB_SIGNATURE_HEX
 )
 
+data class SignedEip1559Tx(
+    val rawTxHex: String,
+    val txHashHex: String,
+    val senderAddress: String,
+    val yParity: Int
+)
+
 object EthCrypto {
     private val curveParams: X9ECParameters = CustomNamedCurves.getByName("secp256k1")
     private val domainParams = ECDomainParameters(curveParams.curve, curveParams.g, curveParams.n, curveParams.h)
@@ -78,7 +85,7 @@ object EthCrypto {
     }
 
     fun hexToBytes(hex: String): ByteArray {
-        val clean = hex.trim().removePrefix("0x").removePrefix("0X")
+        val clean = hex.trim().trim('"', '\'').replace("\\s".toRegex(), "").removePrefix("0x").removePrefix("0X")
         if (clean.isEmpty()) return ByteArray(0)
         val normalized = if (clean.length % 2 == 1) "0$clean" else clean
         val out = ByteArray(normalized.length / 2)
@@ -144,6 +151,22 @@ object EthCrypto {
         val out = ByteArrayOutputStream()
         out.write(hexToBytes(ChainConstants.SELECTOR_ERC20_TRANSFER))
         out.write(encodeAddress(to))
+        out.write(encodeUint256(amountAtomic))
+        return toHex(out.toByteArray())
+    }
+
+    fun encodeErc20Allowance(owner: String, spender: String): String {
+        val out = ByteArrayOutputStream()
+        out.write(hexToBytes(ChainConstants.SELECTOR_ERC20_ALLOWANCE))
+        out.write(encodeAddress(owner))
+        out.write(encodeAddress(spender))
+        return toHex(out.toByteArray())
+    }
+
+    fun encodeErc20Approve(spender: String, amountAtomic: BigInteger): String {
+        val out = ByteArrayOutputStream()
+        out.write(hexToBytes(ChainConstants.SELECTOR_ERC20_APPROVE))
+        out.write(encodeAddress(spender))
         out.write(encodeUint256(amountAtomic))
         return toHex(out.toByteArray())
     }
@@ -396,7 +419,7 @@ object EthCrypto {
         val validAfter = readUint48(bytes, 26)
         val sponsorUuid = if (bytes.size >= 48) toHex(bytes.copyOfRange(32, 48)) else "0x"
         val isExpected = pmAddr.equals(ChainConstants.EXPECTED_PAYMASTER_ADDRESS, ignoreCase = true)
-        val windowOk = bytes.size == 194 && validUntil >= nowSec + 15L && validAfter <= nowSec
+        val windowOk = bytes.size >= 129 && validUntil >= nowSec + 15L && validAfter <= nowSec
         val allowAnyBundler = bytes.size >= 49 && (bytes[48].toInt() and 0xFF) != 0
         val precheckBalance = bytes.size >= 50 && (bytes[49].toInt() and 0xFF) != 0
         val prepaymentRequired = bytes.size >= 51 && (bytes[50].toInt() and 0xFF) != 0
@@ -429,5 +452,116 @@ object EthCrypto {
         buf.put(bytes, offset, 6)
         buf.flip()
         return buf.long
+    }
+
+    fun bigIntToMinimalBytes(value: BigInteger): ByteArray {
+        require(value.signum() >= 0) { "Negative BigInteger not allowed in RLP" }
+        if (value.signum() == 0) return ByteArray(0)
+        val raw = value.toByteArray()
+        return if (raw.size > 1 && raw[0].toInt() == 0) raw.copyOfRange(1, raw.size) else raw
+    }
+
+    private fun rlpEncodeLength(len: Int, offset: Int): ByteArray {
+        return when {
+            len < 56 -> byteArrayOf((len + offset).toByte())
+            else -> {
+                val lenBytes = bigIntToMinimalBytes(BigInteger.valueOf(len.toLong()))
+                val out = ByteArray(1 + lenBytes.size)
+                out[0] = (lenBytes.size + offset + 55).toByte()
+                System.arraycopy(lenBytes, 0, out, 1, lenBytes.size)
+                out
+            }
+        }
+    }
+
+    fun rlpEncodeBytes(input: ByteArray): ByteArray {
+        return if (input.size == 1 && (input[0].toInt() and 0xFF) < 0x80) {
+            input
+        } else {
+            val prefix = rlpEncodeLength(input.size, 0x80)
+            prefix + input
+        }
+    }
+
+    fun rlpEncodeList(encodedItems: List<ByteArray>): ByteArray {
+        val out = ByteArrayOutputStream()
+        for (item in encodedItems) {
+            out.write(item)
+        }
+        val payload = out.toByteArray()
+        return rlpEncodeLength(payload.size, 0xC0) + payload
+    }
+
+    /**
+     * Signs an EIP-1559 (type 0x02) Ethereum transaction using deterministic RFC6979 ECDSA
+     * with canonical low-s and verifies yParity recovers the exact sender address.
+     */
+    fun signEip1559Tx(
+        chainId: Long,
+        nonce: BigInteger,
+        maxPriorityFeePerGas: BigInteger,
+        maxFeePerGas: BigInteger,
+        gasLimit: BigInteger,
+        toAddress: String,
+        valueWei: BigInteger = BigInteger.ZERO,
+        dataBytes: ByteArray = ByteArray(0),
+        privateKeyHex: String
+    ): SignedEip1559Tx {
+        val toBytes = if (toAddress.isBlank()) ByteArray(0) else hexToBytes(toAddress)
+        require(toBytes.isEmpty() || toBytes.size == 20) { "Invalid toAddress length: ${toBytes.size}" }
+        val accessListRlp = rlpEncodeList(emptyList())
+        val baseFields = listOf(
+            rlpEncodeBytes(bigIntToMinimalBytes(BigInteger.valueOf(chainId))),
+            rlpEncodeBytes(bigIntToMinimalBytes(nonce)),
+            rlpEncodeBytes(bigIntToMinimalBytes(maxPriorityFeePerGas)),
+            rlpEncodeBytes(bigIntToMinimalBytes(maxFeePerGas)),
+            rlpEncodeBytes(bigIntToMinimalBytes(gasLimit)),
+            rlpEncodeBytes(toBytes),
+            rlpEncodeBytes(bigIntToMinimalBytes(valueWei)),
+            rlpEncodeBytes(dataBytes),
+            accessListRlp
+        )
+        val unsignedPayload = byteArrayOf(0x02) + rlpEncodeList(baseFields)
+        val sigHash = keccak256(unsignedPayload)
+
+        val priv = BigInteger(1, hexToBytes(privateKeyHex))
+        require(priv > BigInteger.ZERO && priv < domainParams.n) { "Invalid secp256k1 private key" }
+        val signer = ECDSASigner(HMacDSAKCalculator(SHA256Digest()))
+        signer.init(true, ECPrivateKeyParameters(priv, domainParams))
+        val sig = signer.generateSignature(sigHash)
+        val r = sig[0]
+        var s = sig[1]
+        if (s > HALF_CURVE_ORDER) {
+            s = domainParams.n.subtract(s)
+        }
+        val expectedAddr = deriveEthAddress(privateKeyHex)
+        var yParity = -1
+        for (i in 0..1) {
+            val recovered = recoverAddress(sigHash, r, s, i)
+            if (recovered?.equals(expectedAddr, ignoreCase = true) == true) {
+                yParity = i
+                break
+            }
+        }
+        require(yParity in 0..1) { "EIP-1559 signer recovery failed" }
+
+        val signedFields = baseFields + listOf(
+            rlpEncodeBytes(bigIntToMinimalBytes(BigInteger.valueOf(yParity.toLong()))),
+            rlpEncodeBytes(bigIntToMinimalBytes(r)),
+            rlpEncodeBytes(bigIntToMinimalBytes(s))
+        )
+        val rawTx = byteArrayOf(0x02) + rlpEncodeList(signedFields)
+        val txHash = keccak256(rawTx)
+        return SignedEip1559Tx(
+            rawTxHex = toHex(rawTx),
+            txHashHex = toHex(txHash),
+            senderAddress = expectedAddr,
+            yParity = yParity
+        )
+    }
+
+    /** Recovers sender address from a signed EIP-1559 tx hash + raw r, s, yParity (used in verification tests). */
+    fun recoverRawDigestSigner(digest32: ByteArray, r: BigInteger, s: BigInteger, yParity: Int): String? {
+        return recoverAddress(digest32, r, s, yParity)
     }
 }

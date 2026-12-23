@@ -181,7 +181,7 @@ fun AuthScreen(
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Sign in with Google to sync your agent configuration, contract addresses, system gas wallet, and passphrase-encrypted key vault across devices.",
+                text = "Sign in with Google to automatically maintain and restore all your wallet keys, RPC URLs, API credentials, and agent settings across updates and devices.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
@@ -196,12 +196,12 @@ fun AuthScreen(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Client-side encrypted backup",
+                    text = "Encrypted Google-account vault",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "Private keys and API tokens are encrypted on your phone with your passphrase (PBKDF2 + AES-256-GCM) before saving to your private Google-authenticated cloud storage.",
+                    text = "Private keys and API credentials are encrypted on your phone (PBKDF2 + AES-256-GCM) and restored automatically whenever you sign in with Google.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

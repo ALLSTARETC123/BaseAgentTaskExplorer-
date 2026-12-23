@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.bountyagent.kvxmpq"
     minSdk = 24
     targetSdk = 37
-    versionCode = 3
-    versionName = "3.0"
+    versionCode = 35
+    versionName = "35.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

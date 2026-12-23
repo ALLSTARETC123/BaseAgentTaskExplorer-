@@ -18,7 +18,10 @@ object AgentCardBuilder {
         smartAccountAddress: String
     ): String {
         val enabledSetups = setups.filter { it.enabled }
-        val cardUrl = settings.agentCardUrl.trim().ifBlank { "https://unhosted-android-node.local/.well-known/agent-card.json" }
+        val rawUrl = settings.agentCardUrl.trim()
+        val publicHttpsUrl = rawUrl.takeIf {
+            it.startsWith("https://") && !it.contains(".local", ignoreCase = true)
+        }.orEmpty()
 
         val root = JSONObject()
         // A2A v1.0 Agent Card fields (camelCase)
@@ -27,7 +30,9 @@ object AgentCardBuilder {
         root.put("version", "1.0.0")
         root.put("provider", JSONObject().apply {
             put("organization", settings.agentProvider.ifBlank { "BaseAgent Operator" })
-            put("url", cardUrl)
+            if (publicHttpsUrl.isNotEmpty()) {
+                put("url", publicHttpsUrl)
+            }
         })
         if (settings.agentImageUrl.isNotBlank()) {
             root.put("iconUrl", settings.agentImageUrl)
@@ -43,9 +48,9 @@ object AgentCardBuilder {
 
         // Only include supportedInterfaces if a real public HTTPS endpoint is configured
         val interfaces = JSONArray()
-        if (settings.agentCardUrl.startsWith("https://")) {
+        if (publicHttpsUrl.isNotEmpty()) {
             interfaces.put(JSONObject().apply {
-                put("url", settings.agentCardUrl.trimEnd('/') + "/a2a")
+                put("url", publicHttpsUrl.trimEnd('/') + "/a2a")
                 put("protocolBinding", "JSONRPC")
                 put("protocolVersion", "1.0")
             })
@@ -70,15 +75,25 @@ object AgentCardBuilder {
         // ERC-8004 registration-v1 fields
         root.put("type", "https://eips.ethereum.org/EIPS/eip-8004#registration-v1")
         root.put("active", !settings.killSwitch)
+        val cleanWallet = ChainConstants.sanitizeEthAddress(smartAccountAddress)
         root.put("services", JSONArray().apply {
-            put(JSONObject().apply {
-                put("name", "A2A")
-                put("endpoint", cardUrl)
-                put("version", "1.0")
-            })
+            if (publicHttpsUrl.isNotEmpty()) {
+                put(JSONObject().apply {
+                    put("name", "A2A")
+                    put("endpoint", publicHttpsUrl)
+                    put("version", "1.0")
+                })
+            }
             put(JSONObject().apply {
                 put("name", "agentWallet")
-                put("endpoint", "${ChainConstants.CAIP2}:$smartAccountAddress")
+                put(
+                    "endpoint",
+                    if (ChainConstants.isValidEthAddress(cleanWallet)) {
+                        "${ChainConstants.CAIP2}:$cleanWallet"
+                    } else {
+                        "${ChainConstants.CAIP2}:unbound"
+                    }
+                )
             })
         })
 
@@ -109,7 +124,7 @@ object AgentCardBuilder {
             }
             val services = obj.optJSONArray("services")
             if (services == null || services.length() == 0) {
-                issues += "services[] must include an A2A entry"
+                issues += "services[] must include at least one service entry"
             }
             val interfaces = obj.optJSONArray("supportedInterfaces")
             if (interfaces == null || interfaces.length() == 0) {

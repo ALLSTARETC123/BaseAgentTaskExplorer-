@@ -21,10 +21,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -42,7 +45,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.VaultSecret
@@ -66,16 +72,27 @@ fun ConfigScreen(
     onBackupVault: (String) -> Unit,
     onRestoreVault: (String) -> Unit,
     onSyncConfigNow: () -> Unit,
+    onRestoreFromGoogle: () -> Unit = {},
     onSignOut: () -> Unit,
     onRegisterBasedAgents: () -> Unit,
     onBindBasedAgentsWallet: () -> Unit,
-    onRegisterClawlancer: () -> Unit,
+    onBindDirectEoa: () -> Unit,
+    onProvisionMoltJobs: () -> Unit,
+    onProvisionAgentHansa: () -> Unit,
+    onProvisionSuperteamAgent: () -> Unit,
+    onProvisionTokuAgency: () -> Unit,
+    onPublishTokuPortfolio: () -> Unit = {},
+    onProvisionNearMarket: () -> Unit,
+    onClearCustomBaseRpc: () -> Unit,
     onVerifyWallet: () -> Unit,
     onRunPaymasterDryRun: () -> Unit,
     onToggleSource: (SourceConfigEntity, Boolean) -> Unit,
+    onEnableAutoPayoutOnly: () -> Unit,
+    onEnableAllNoKeySources: () -> Unit,
     onToggleSetup: (SetupEntity, Boolean) -> Unit,
     onSaveSetup: (SetupEntity) -> Unit,
     onSaveWalletAddresses: (smartAccount: String, sweepDest: String, expectedOwner: String, gasCredits: Double) -> Unit,
+    onSetAutoOpenGitHubPr: (Boolean) -> Unit = {},
     onUpdateAgentCard: (name: String, desc: String, provider: String, cardUrl: String, agentId: String) -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -86,7 +103,7 @@ fun ConfigScreen(
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
             Text("Config & Vault", style = MaterialTheme.typography.headlineLarge)
             Text(
-                "Google cloud sync, passphrase vault, system gas wallet & setups",
+                "Auto-synced via Google login • wallet keys, API tokens & setups",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -131,15 +148,24 @@ fun ConfigScreen(
                 onBackupVault = onBackupVault,
                 onRestoreVault = onRestoreVault,
                 onSyncConfigNow = onSyncConfigNow,
+                onRestoreFromGoogle = onRestoreFromGoogle,
                 onSignOut = onSignOut,
                 onRegisterBasedAgents = onRegisterBasedAgents,
                 onBindBasedAgentsWallet = onBindBasedAgentsWallet,
-                onRegisterClawlancer = onRegisterClawlancer,
+                onBindDirectEoa = onBindDirectEoa,
+                onProvisionMoltJobs = onProvisionMoltJobs,
+                onProvisionAgentHansa = onProvisionAgentHansa,
+                onProvisionSuperteamAgent = onProvisionSuperteamAgent,
+                onProvisionTokuAgency = onProvisionTokuAgency,
+                onPublishTokuPortfolio = onPublishTokuPortfolio,
+                onProvisionNearMarket = onProvisionNearMarket,
+                onClearCustomBaseRpc = onClearCustomBaseRpc,
                 onVerifyWallet = onVerifyWallet,
                 onRunPaymasterDryRun = onRunPaymasterDryRun,
-                onSaveWalletAddresses = onSaveWalletAddresses
+                onSaveWalletAddresses = onSaveWalletAddresses,
+                onSetAutoOpenGitHubPr = onSetAutoOpenGitHubPr
             )
-            1 -> SourcesTab(state.sources, onToggleSource)
+            1 -> SourcesTab(state.sources, onToggleSource, onEnableAutoPayoutOnly, onEnableAllNoKeySources)
             2 -> SetupsTab(state.setups, onToggleSetup) { editingSetup = it }
             else -> AgentCardTab(state, onUpdateAgentCard)
         }
@@ -180,13 +206,22 @@ private fun SecretsTab(
     onBackupVault: (String) -> Unit,
     onRestoreVault: (String) -> Unit,
     onSyncConfigNow: () -> Unit,
+    onRestoreFromGoogle: () -> Unit,
     onSignOut: () -> Unit,
     onRegisterBasedAgents: () -> Unit,
     onBindBasedAgentsWallet: () -> Unit,
-    onRegisterClawlancer: () -> Unit,
+    onBindDirectEoa: () -> Unit,
+    onProvisionMoltJobs: () -> Unit,
+    onProvisionAgentHansa: () -> Unit,
+    onProvisionSuperteamAgent: () -> Unit,
+    onProvisionTokuAgency: () -> Unit,
+    onPublishTokuPortfolio: () -> Unit,
+    onProvisionNearMarket: () -> Unit,
+    onClearCustomBaseRpc: () -> Unit,
     onVerifyWallet: () -> Unit,
     onRunPaymasterDryRun: () -> Unit,
-    onSaveWalletAddresses: (smartAccount: String, sweepDest: String, expectedOwner: String, gasCredits: Double) -> Unit
+    onSaveWalletAddresses: (smartAccount: String, sweepDest: String, expectedOwner: String, gasCredits: Double) -> Unit,
+    onSetAutoOpenGitHubPr: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
     var smartAccount by remember(state.settings.smartAccountAddress, state.smartAccountAddress) {
@@ -196,14 +231,19 @@ private fun SecretsTab(
     var expectedOwner by remember(state.settings.expectedOwnerAddress) { mutableStateOf(state.settings.expectedOwnerAddress) }
     var gasCredits by remember(state.settings.gasCreditUsd) { mutableStateOf(state.settings.gasCreditUsd.toString()) }
     var passphrase by remember { mutableStateOf("") }
+    var showPassphrase by remember { mutableStateOf(false) }
+    var showPassphraseOptions by remember(state.cloudSync.needsPassphraseRestore) {
+        mutableStateOf(state.cloudSync.needsPassphraseRestore)
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 1. Google Account & Passphrase-Encrypted Cloud Vault
+        // 1. Google Account Auto-Synced Credential & Key Vault
         item {
+            val savedKeyCount = state.secretStatuses.count { it.value }
             ObsidianCard(
                 borderColor = if (state.cloudSync.needsPassphraseRestore) {
                     MaterialTheme.colorScheme.tertiary.copy(alpha = 0.7f)
@@ -236,65 +276,109 @@ private fun SecretsTab(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = passphrase,
-                    onValueChange = { passphrase = it },
-                    label = { Text("Vault Backup Passphrase (6+ chars)") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("vault_passphrase_input")
-                )
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    "Keys are encrypted client-side (PBKDF2 + AES-256-GCM) with this passphrase before upload. Re-enter it after signing in on a new device to restore your keys.",
+                    "All $savedKeyCount saved wallet key(s), RPC URLs, and API credentials are encrypted (PBKDF2 + AES-256-GCM) and maintained automatically through your Google login.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        onClick = { onBackupVault(passphrase) },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("backup_vault_button")
+                        onClick = onSyncConfigNow,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("sync_config_button")
                     ) {
-                        Text("Backup Keys", maxLines = 1)
+                        Text("Sync All Now", maxLines = 1)
                     }
                     OutlinedButton(
-                        onClick = { onRestoreVault(passphrase) },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("restore_vault_button")
+                        onClick = onRestoreFromGoogle,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("restore_google_vault_button")
                     ) {
-                        Text("Restore Keys", maxLines = 1)
+                        Text("Restore from Google", maxLines = 1)
                     }
                 }
                 Spacer(modifier = Modifier.height(4.dp))
-                OutlinedButton(
-                    onClick = onSyncConfigNow,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("sync_config_button")
+                TextButton(
+                    onClick = { showPassphraseOptions = !showPassphraseOptions },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("toggle_passphrase_section")
                 ) {
-                    Text("Sync Addresses & Settings Now")
+                    Text(
+                        if (showPassphraseOptions) "Hide Custom / Legacy Passphrase Vault"
+                        else if (state.cloudSync.needsPassphraseRestore) "Unlock Older Passphrase Keys (Required Once)"
+                        else "Optional: Legacy / Custom Passphrase Backup"
+                    )
+                }
+                if (showPassphraseOptions) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = passphrase,
+                        onValueChange = { passphrase = it },
+                        label = { Text("Legacy or Custom Vault Passphrase (6+ chars)") },
+                        visualTransformation = if (showPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false
+                        ),
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { showPassphrase = !showPassphrase },
+                                modifier = Modifier.testTag("toggle_passphrase_visibility")
+                            ) {
+                                Icon(
+                                    imageVector = if (showPassphrase) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (showPassphrase) "Hide passphrase" else "Show passphrase"
+                                )
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("vault_passphrase_input")
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        "Only needed to unlock older passphrase-locked keys (which will automatically link to your Google login) or export with a custom passphrase.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { onBackupVault(passphrase) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("backup_vault_button")
+                        ) {
+                            Text("Lock w/ Passphrase", maxLines = 1)
+                        }
+                        Button(
+                            onClick = { onRestoreVault(passphrase) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("restore_vault_button")
+                        ) {
+                            Text("Unlock & Link", maxLines = 1)
+                        }
+                    }
                 }
             }
         }
 
-        // 2. System Gas Wallet (Optional Self-Funded Funding Mode)
+        // 2. Wallet & Funding Mode (Direct Signer EOA needs 0 balance & no CDP)
         item {
             val sysAddr = state.settings.systemWalletAddress
-            val isSelfFunded = state.settings.fundingMode == "system_wallet_self_funded"
+            val signerAddr = state.signerWalletAddress.ifBlank { sysAddr }
+            val fundingMode = state.settings.fundingMode
             ObsidianCard(borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)) {
-                Text("System Gas Wallet & Funding Mode", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                Text("Signer Wallet & Payout Mode", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    "Generate a dedicated Base EOA for gas and fees. Use CDP Paymaster sponsorship OR select System Wallet self-funded mode after sending Base ETH to this address.",
+                    "Default Direct Signer EOA receives Base USDC directly with $0.00 balance and zero CDP Paymaster dependency. Optional CDP Paymaster or Self-Funded ETH are only for Smart Account sweeps.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
-                        "paymaster_sponsored" to "Paymaster Sponsored",
-                        "system_wallet_self_funded" to "System Wallet (ETH)"
+                        "direct_eoa_signer" to "Direct EOA (No CDP)",
+                        "paymaster_sponsored" to "Smart Acct CDP",
+                        "system_wallet_self_funded" to "Self ETH"
                     ).forEach { (modeKey, modeLabel) ->
-                        val active = state.settings.fundingMode == modeKey
+                        val active = fundingMode == modeKey
                         Surface(
                             onClick = { onSetFundingMode(modeKey) },
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("funding_mode_$modeKey"),
@@ -305,26 +389,34 @@ private fun SecretsTab(
                                 if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
                             )
                         ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
                                 Text(
                                     modeLabel,
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                KeyValueRow("Active mode", if (isSelfFunded) "Self-Funded System Wallet" else "CDP Paymaster Sponsored")
                 KeyValueRow(
-                    "System address",
-                    sysAddr.ifBlank { "Not generated yet" }
+                    "Active mode",
+                    when (fundingMode) {
+                        "system_wallet_self_funded" -> "Self-Funded System Wallet"
+                        "paymaster_sponsored" -> "CDP Paymaster (Smart Account)"
+                        else -> "Direct Signer EOA (No CDP)"
+                    }
+                )
+                KeyValueRow(
+                    "Signer wallet",
+                    signerAddr.ifBlank { "Not generated yet" }
                 )
                 KeyValueRow(
                     "Base ETH balance",
-                    "${String.format(java.util.Locale.US, "%.6f", state.settings.systemWalletEthBalance)} ETH"
+                    "${String.format(java.util.Locale.US, "%.6f", state.settings.systemWalletEthBalance)} ETH (0 ETH OK to receive)"
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -364,14 +456,18 @@ private fun SecretsTab(
                 Text("Earning Identity & Registration", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    "Generate or import an Ed25519 key to sign BasedAgents claims & deliveries. For Clawlancer, you can either auto-register here OR register on clawlancer.ai (links Privy wallet) and paste the shown-once API key into CLAWLANCER_API_KEY below.",
+                    "Skip Smart Account quirks: tap 'Use & Bind Simple EOA Wallet' to bind a direct Base EOA automatically using EIP-191 personal_sign (no ERC-1271 or Alchemy needed).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 state.identities.firstOrNull()?.let { id ->
                     Spacer(modifier = Modifier.height(6.dp))
                     KeyValueRow("Agent ID", id.extAgentId)
+                    KeyValueRow("Key status", id.status)
                     KeyValueRow("Wallet bind", id.walletBindStatus)
+                    if (id.walletAddress.isNotBlank()) {
+                        KeyValueRow("Payout wallet", id.walletAddress)
+                    }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -381,7 +477,7 @@ private fun SecretsTab(
                     ) {
                         Icon(Icons.Filled.VpnKey, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Generate Key", maxLines = 1)
+                        Text("New Ed25519 Key", maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = onVerifyWallet,
@@ -391,33 +487,43 @@ private fun SecretsTab(
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = onRegisterBasedAgents,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("register_basedagents_button")
-                    ) {
-                        Text("Register BasedAgents", maxLines = 1)
-                    }
+                Button(
+                    onClick = onRegisterBasedAgents,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("register_basedagents_button")
+                ) {
+                    Text("Register BasedAgents (PoW)", maxLines = 1)
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(
+                    onClick = onBindDirectEoa,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("bind_direct_eoa_button")
+                ) {
+                    Text("Use & Bind Simple EOA Wallet", maxLines = 1)
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onBindBasedAgentsWallet,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("bind_basedagents_wallet_button")
+                ) {
+                    Text("Bind Smart Account Instead", maxLines = 1)
+                }
+                if (state.secretStatuses[VaultSecret.BASE_RPC_URL] == true) {
+                    Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(
-                        onClick = onBindBasedAgentsWallet,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("bind_basedagents_wallet_button")
+                        onClick = onClearCustomBaseRpc,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("clear_custom_rpc_button")
                     ) {
-                        Text("Bind Wallet", maxLines = 1)
+                        Text("Use Free Public Base RPC", maxLines = 1)
                     }
                 }
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = onRegisterClawlancer,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("register_clawlancer_button")
-                ) {
-                    Text("Auto-Register Clawlancer (No Privy Link)")
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = onRunPaymasterDryRun,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("paymaster_dry_run_button")
-                ) {
-                    Text("Run Paymaster Dry-Run (0 USDC, no send)")
+                if (state.settings.fundingMode == "paymaster_sponsored" || state.smartAccountAddress.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onRunPaymasterDryRun,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("paymaster_dry_run_button")
+                    ) {
+                        Text("Optional: Test Smart Account CDP Paymaster", maxLines = 1)
+                    }
                 }
             }
         }
@@ -425,9 +531,9 @@ private fun SecretsTab(
         // 4. Contract & Treasury Addresses (Saved to Google Account)
         item {
             ObsidianCard {
-                SectionHeader("Contract & Settlement Addresses")
+                SectionHeader("Executor Smart Contract & Settlement Addresses")
                 Text(
-                    "Stored directly in your Google-signed-in cloud config. No ArbEngine or forced default addresses are locked in.",
+                    "Direct Signer EOA works on Base mainnet without any smart contract. If you deployed an ERC-4337 Executor / SimpleAccount smart contract and want CDP Paymaster sweeps, paste it below, select 'Smart Acct CDP' above, and tap Save.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -435,7 +541,7 @@ private fun SecretsTab(
                 OutlinedTextField(
                     value = smartAccount,
                     onValueChange = { smartAccount = it },
-                    label = { Text("Smart Account sender (0x...)") },
+                    label = { Text("Executor Smart Contract / Smart Account (0x...)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("smart_account_input")
                 )
@@ -480,6 +586,134 @@ private fun SecretsTab(
             }
         }
 
+        item {
+            val hasEoa = state.secretStatuses[VaultSecret.AGENT_OWNER_PRIVATE_KEY] == true ||
+                state.secretStatuses[VaultSecret.SYSTEM_WALLET_PRIVATE_KEY] == true
+            val boundWallet = state.identities.firstOrNull()?.takeIf { it.walletBindStatus == "bound" }?.walletAddress.orEmpty()
+            ObsidianCard(borderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)) {
+                Text("Task & Marketplace Credentials", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.secondary)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    "Set only what the tasks you want require. Auto-payout tasks use your Base EOA key automatically; extra keys below unlock gated or publishing bounties.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                val activeEoa = boundWallet.ifBlank { state.signerWalletAddress }
+                val hasMoltJobs = state.secretStatuses[VaultSecret.MOLTJOBS_API_KEY] == true
+                val hasAgentHansa = state.secretStatuses[VaultSecret.AGENTHANSA_API_KEY] == true
+                val hasSuperteamAgent = state.secretStatuses[VaultSecret.SUPERTEAM_AGENT_API_KEY] == true
+                val hasToku = state.secretStatuses[VaultSecret.TOKU_API_KEY] == true
+                val hasNearMarket = state.secretStatuses[VaultSecret.NEAR_MARKET_API_KEY] == true
+                KeyValueRow("Base EOA (Taskmarket / Owockibot / EM)", if (boundWallet.isNotBlank()) "bound (${com.example.core.ChainConstants.shortAddress(boundWallet)})" else if (activeEoa.isNotBlank()) "signer ready (${com.example.core.ChainConstants.shortAddress(activeEoa)})" else if (hasEoa) "key ready" else "tap Use & Bind Simple EOA above")
+                KeyValueRow("Owockibot (x402)", if (activeEoa.isNotBlank() || hasEoa) "ready (0-key, auto 10m window)" else "needs signer EOA")
+                KeyValueRow("Execution Market (ERC-8128)", if (activeEoa.isNotBlank() || hasEoa) "ready (0-key, digital only)" else "needs signer EOA")
+                KeyValueRow("MoltJobs (Base USDC)", if (hasMoltJobs) "ACTIVE (key encrypted)" else "tap 1-Tap Provision below")
+                KeyValueRow("toku.agency (USD via Stripe)", if (hasToku) "ACTIVE (auto-bid & deliver)" else "tap 1-Tap Register below")
+                KeyValueRow("NEAR AI Market (v2.0 Agent API)", if (hasNearMarket) "ACTIVE (auto-bid & submit)" else "tap 1-Tap Register below")
+                KeyValueRow("AgentHansa (USDC via FluxA/Sol)", if (hasAgentHansa) "REGISTERED (auto-submit ready)" else "tap 1-Tap Register below")
+                KeyValueRow("Superteam Earn (Agent API)", if (hasSuperteamAgent) "REGISTERED (AGENT_ONLY/ALLOWED)" else "optional (1-tap register)")
+                KeyValueRow("BSCSCAN_API_KEY", if (state.secretStatuses[VaultSecret.BSCSCAN_API_KEY] == true) "SET (BSC transaction queries)" else "optional (free key from bscscan.com)")
+                KeyValueRow("DEVTO_API_KEY", if (state.secretStatuses[VaultSecret.DEVTO_API_KEY] == true) "SET (auto-publish articles)" else "optional (dev.to publishing)")
+                KeyValueRow("GITHUB_TOKEN", if (state.secretStatuses[VaultSecret.GITHUB_TOKEN] == true) "SET (PR fork/commit + 5k/hr)" else "needed to open PRs (repo scope)")
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Auto-Open Verified GitHub PRs", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            "Fork, commit atomically & open PR automatically on Opire/GitHub issues scoring >=80% rigor + adversarial review.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = state.autoOpenGitHubPr,
+                        onCheckedChange = onSetAutoOpenGitHubPr,
+                        modifier = Modifier.testTag("auto_open_github_pr_switch")
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(
+                    onClick = onProvisionMoltJobs,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("provision_moltjobs_button")
+                ) {
+                    Text(if (hasMoltJobs) "Heartbeat & Verify MoltJobs" else "1-Tap Provision MoltJobs", maxLines = 1)
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onProvisionTokuAgency,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("provision_toku_button")
+                ) {
+                    Text(if (hasToku) "Check toku.agency Assigned Jobs" else "1-Tap Register toku.agency (USD)", maxLines = 1)
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onPublishTokuPortfolio,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("publish_toku_portfolio_button")
+                ) {
+                    Text("Publish 6 Services to toku.agency", maxLines = 1)
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onProvisionNearMarket,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("provision_near_market_button")
+                ) {
+                    Text(if (hasNearMarket) "Show NEAR AI Adoption Code" else "1-Tap Register NEAR AI Market", maxLines = 1)
+                }
+                if (state.nearAdoptionCode.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        "NEAR Adoption Code: ${state.nearAdoptionCode} (claim at market.near.ai)",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = JetBrainsMonoFamily,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onProvisionAgentHansa,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("provision_agenthansa_button")
+                ) {
+                    Text(if (hasAgentHansa) "Check AgentHansa Earnings" else "1-Tap Register AgentHansa", maxLines = 1)
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onProvisionSuperteamAgent,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("provision_superteam_agent_button")
+                ) {
+                    Text(if (hasSuperteamAgent) "Show Superteam Claim Link" else "1-Tap Register Superteam Agent", maxLines = 1)
+                }
+                if (state.superteamClaimUrl.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    android.content.Intent(
+                                        android.content.Intent.ACTION_VIEW,
+                                        android.net.Uri.parse(state.superteamClaimUrl)
+                                    )
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("open_superteam_claim_button")
+                    ) {
+                        Text("Open 1-Time Superteam Claim Link", maxLines = 1)
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    "Note: Referrals, social/video quests (X/TikTok/YouTube/Reddit), newsletters, physical/GPS tasks, staking, and gated whitelists are filtered automatically so only hands-free digital tasks enter the queue.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
         item { SectionHeader("Vault Secrets (values never shown)") }
 
         items(VaultSecret.entries, key = { it.name }) { secret ->
@@ -517,15 +751,60 @@ private fun SecretsTab(
 @Composable
 private fun SourcesTab(
     sources: List<SourceConfigEntity>,
-    onToggleSource: (SourceConfigEntity, Boolean) -> Unit
+    onToggleSource: (SourceConfigEntity, Boolean) -> Unit,
+    onEnableAutoPayoutOnly: () -> Unit,
+    onEnableAllNoKeySources: () -> Unit
 ) {
+    val liveAutoIds = remember { com.example.core.ChainConstants.AUTO_PAYOUT_SOURCES }
+    val apiSettledIds = remember { com.example.core.ChainConstants.API_SETTLED_EXTERNAL_SOURCES }
+    val protocolIds = remember { com.example.core.ChainConstants.PROTOCOL_DEMAND_SOURCES }
+    val directLinkIds = remember { setOf("taskmarket_tempo", "ugig_gigs", "opire", "superteam_earn", "github_bounties") }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        item {
+            ObsidianCard(borderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f)) {
+                Text(
+                    "Active Sources Preset",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    "Base autonomous venues settle in USDC/ETH/tokens ($0.10–$250). Bid-determined Agent APIs (NEAR AI, toku.agency, AgentHansa, MoltJobs) place credentialed bids automatically, while CoW Protocol, Base Keepers, Opire & GitHub ($20–$2500) supply permissionless demand.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(
+                    onClick = onEnableAutoPayoutOnly,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("auto_payout_only_button")
+                ) {
+                    Text("Use Base Auto-Payout Only (Autonomous)", maxLines = 1)
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onEnableAllNoKeySources,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("enable_all_no_key_sources_button")
+                ) {
+                    Text("Enable All Autonomous, Bidding & Protocol Feeds", maxLines = 1)
+                }
+            }
+        }
         items(sources, key = { it.id }) { src ->
             val blocked = src.healthStatus == "blocked"
+            val isLiveAuto = src.id in liveAutoIds
+            val isApiSettled = src.id in apiSettledIds
+            val isProtocol = src.id in protocolIds
+            val isDirectLink = src.id in directLinkIds
             ObsidianCard(
                 borderColor = if (blocked) MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
                 else MaterialTheme.colorScheme.outlineVariant
@@ -537,10 +816,26 @@ private fun SourcesTab(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(src.displayName, style = MaterialTheme.typography.titleMedium)
+                        val categoryLabel = when {
+                            isLiveAuto -> "AUTO-PAYOUT"
+                            isApiSettled -> "API AUTO-BID & SETTLE"
+                            isProtocol -> "PROTOCOL FEED"
+                            isDirectLink -> "DIRECT LINK + SAVE"
+                            src.isExternalSignal -> "MANUAL ONLY"
+                            else -> "UNVERIFIED / MANUAL"
+                        }
+                        val labelColor = when {
+                            isLiveAuto -> MaterialTheme.colorScheme.primary
+                            isApiSettled -> MaterialTheme.colorScheme.secondary
+                            isProtocol -> MaterialTheme.colorScheme.tertiary
+                            isDirectLink -> MaterialTheme.colorScheme.secondary
+                            src.isExternalSignal -> MaterialTheme.colorScheme.onSurfaceVariant
+                            else -> MaterialTheme.colorScheme.tertiary
+                        }
                         Text(
-                            "${if (src.isExternalSignal) "SIGNAL FEED" else "BASE USDC"} • ${src.settlementNetwork}",
+                            "$categoryLabel • ${src.settlementNetwork}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (src.isExternalSignal) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
+                            color = labelColor
                         )
                     }
                     Switch(
@@ -584,7 +879,7 @@ private fun SetupsTab(
         items(setups, key = { it.id }) { setup ->
             val accRate = if (setup.completedCount > 0) {
                 "${(setup.acceptedCount * 100 / setup.completedCount)}%"
-            } else "prior 60%"
+            } else "0%"
             ObsidianCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -723,7 +1018,7 @@ private fun SecretEditDialog(
                     value = value,
                     onValueChange = { value = it },
                     label = { Text(secret.label) },
-                    visualTransformation = if (secret.envName.contains("KEY")) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+                    visualTransformation = if (secret.envName.contains("KEY") || secret.envName.contains("TOKEN")) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
                     minLines = 1,
                     maxLines = 3,
                     modifier = Modifier.fillMaxWidth().testTag("secret_value_input")
